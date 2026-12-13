@@ -285,7 +285,7 @@ function relayCallSignal(socket, event) {
   }
 }
 
-function detachClient(socket) {
+function endActiveCalls(socket) {
   for (const roomId of socket.activeCalls || []) {
     for (const peer of clients) {
       if (peer !== socket && peer.readyState === WebSocket.OPEN && peer.activeCalls.has(roomId)) {
@@ -295,6 +295,10 @@ function detachClient(socket) {
     }
   }
   if (socket.activeCalls) socket.activeCalls.clear();
+}
+
+function detachClient(socket) {
+  endActiveCalls(socket);
   clients.delete(socket);
   broadcastPresence();
 }
@@ -408,6 +412,26 @@ wss.on('connection', (socket) => {
       if (event.type === 'login') return await login(socket, event);
       if (event.type === 'auth_token') return await authenticateToken(socket, event.token);
       sendAuthError(socket, 'Войдите или зарегистрируйтесь.');
+      return;
+    }
+
+    if (event.type === 'logout') {
+      const token = event.token === socket.sessionToken ? event.token : socket.sessionToken;
+      if (token) {
+        const remainingSessions = state.sessions.filter((session) => session.token !== token);
+        if (remainingSessions.length !== state.sessions.length) {
+          state.sessions = remainingSessions;
+          await saveState();
+        }
+      }
+      endActiveCalls(socket);
+      if (socket.joinedRooms) socket.joinedRooms.clear();
+      socket.authenticated = false;
+      socket.usernameKey = null;
+      socket.username = null;
+      socket.sessionToken = null;
+      send(socket, { type: 'logged_out' });
+      broadcastPresence();
       return;
     }
 
