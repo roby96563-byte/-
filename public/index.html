@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#09060D">
+  <title>Волна — мессенджер</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg class="wave-art" viewBox="0 0 1344 756" preserveAspectRatio="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="upper-wave" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--wave-upper-start)"/><stop offset=".58" stop-color="var(--wave-upper-mid)"/><stop offset="1" stop-color="var(--wave-upper-end)"/></linearGradient>
+      <linearGradient id="upper-light" x1="0" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="var(--wave-light-start)"/><stop offset=".52" stop-color="var(--wave-light-mid)"/><stop offset="1" stop-color="var(--wave-light-end)"/></linearGradient>
+      <linearGradient id="lower-wave" x1=".2" y1="1" x2=".85" y2="0"><stop offset="0" stop-color="var(--wave-lower-start)"/><stop offset=".55" stop-color="var(--wave-lower-mid)"/><stop offset="1" stop-color="var(--wave-lower-end)"/></linearGradient>
+      <linearGradient id="lower-shadow" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="var(--wave-shadow-start)"/><stop offset=".58" stop-color="var(--wave-shadow-mid)"/><stop offset="1" stop-color="var(--wave-shadow-end)"/></linearGradient>
+      <radialGradient id="pink-glow" cx="0" cy="1" r=".92"><stop offset="0" stop-color="var(--wave-glow-start)" stop-opacity=".72"/><stop offset=".55" stop-color="var(--wave-glow-mid)" stop-opacity=".26"/><stop offset="1" stop-color="var(--bg-base)" stop-opacity="0"/></radialGradient>
+    </defs>
+    <path d="M0 0h1344v756H0z" fill="var(--bg-base)"/>
+    <path d="M695 0h649v574c-52-22-101-51-142-91-55-53-88-113-123-170-39-64-77-88-148-107C790 188 738 118 695 0Z" fill="url(#upper-wave)" opacity=".77"/>
+    <path d="M925 0h419v380c-39-20-62-49-75-87-22-66-43-103-102-133-52-27-118-24-174-62C947 72 932 38 925 0Z" fill="url(#upper-light)" opacity=".8"/>
+    <path d="M0 0h1344v756H0z" fill="url(#pink-glow)"/>
+    <path d="M336 225c50 21 93 47 122 86 31 43 41 83 63 130 23 48 69 84 127 103 80 26 159 32 220 79 31 24 48 54 68 93H336V225Z" fill="url(#lower-shadow)" opacity=".92"/>
+    <path d="M336 389c51 23 90 53 112 99 19 41 29 82 66 111 50 39 118 50 182 67 79 21 151 42 190 90H336V389Z" fill="url(#lower-wave)" opacity=".96"/>
+  </svg>
+
+  <main class="app-shell" id="appShell">
+    <aside class="sidebar" aria-label="Список чатов">
+      <div class="sidebar-top"><div class="tabs" role="tablist" aria-label="Тип чатов">
+        <button class="tab is-active" id="groupsTab" role="tab" aria-selected="true" data-kind="group">группы</button>
+        <button class="tab" id="directTab" role="tab" aria-selected="false" data-kind="dm">личные сообщения</button>
+      </div></div>
+      <div class="room-list" id="roomList" aria-live="polite"></div>
+      <footer class="profile-bar">
+        <span class="profile-avatar" aria-hidden="true"></span><span class="profile-name" id="profileName"></span>
+        <button class="icon-button settings-button" id="settingsButton" type="button" aria-label="Настройки">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.3a3.7 3.7 0 1 0 0 7.4 3.7 3.7 0 0 0 0-7.4Z"/><path d="m19.4 13.5 1.1.9-1.1 1.9-1.4-.5a7.8 7.8 0 0 1-1.5.9l-.2 1.5h-2.2l-.4-1.4a7.7 7.7 0 0 1-1.7 0l-.7 1.2-2-.9.3-1.5a7.8 7.8 0 0 1-1.2-1.3l-1.5.2-.7-2.1 1.2-.8a7.7 7.7 0 0 1-.1-1.7l-1.3-.6.7-2.1 1.5.2a7.8 7.8 0 0 1 1.3-1.2l-.2-1.5 2.1-.7.8 1.2a7.7 7.7 0 0 1 1.7-.1l.6-1.3 2.1.7-.2 1.5a7.8 7.8 0 0 1 1.2 1.3l1.5-.2.7 2.1-1.2.8a7.7 7.7 0 0 1 .1 1.7Z"/></svg>
+        </button>
+      </footer>
+    </aside>
+
+    <section class="main-panel" aria-label="Область чата">
+      <div class="empty-view" id="emptyView">
+        <button class="icon-button top-menu" id="emptyMenuButton" type="button" aria-label="Меню">≡</button>
+        <div class="empty-card glass-card">
+          <svg class="empty-chat-icon" viewBox="0 0 88 76" fill="none" aria-hidden="true"><path d="M44 10C25 10 11 22 11 37c0 9 5 17 14 21l-2 11 14-7c2 .5 5 1 7 1 19 0 33-12 33-27S63 10 44 10Z"/><circle cx="32" cy="37" r="2.1"/><circle cx="44" cy="37" r="2.1"/><circle cx="56" cy="37" r="2.1"/></svg>
+          <h1>Выберите чат или создайте новый.</h1>
+          <p>Начните общение, выбрав беседу из списка слева<br class="desktop-break"> или создав новую группу</p>
+          <button class="primary-button" id="emptyCreateButton" type="button">Создать группу <span aria-hidden="true">＋</span></button>
+        </div>
+      </div>
+      <section class="chat-view is-hidden" id="chatView" aria-label="Чат">
+        <header class="chat-header">
+          <button class="icon-button back-button" id="backButton" type="button" aria-label="Назад к чатам">‹</button>
+          <div class="chat-heading"><h1 id="chatTitle"></h1><p id="chatStatus"></p></div>
+          <button class="icon-button top-menu" id="chatMenuButton" type="button" aria-label="Меню">≡</button>
+        </header>
+        <div class="messages-scroll" id="messagesScroll" aria-live="polite"><div class="messages-inner" id="messagesInner"></div></div>
+        <form class="composer" id="composer">
+          <textarea id="messageInput" rows="1" maxlength="4000" placeholder="Напишите сообщение..." aria-label="Напишите сообщение..."></textarea>
+          <button class="send-button" type="submit" aria-label="Отправить сообщение"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 16-8-5.8 16-2.8-6.2L4 12Z"/><path d="M11.4 13.8 20 4"/></svg></button>
+        </form>
+      </section>
+    </section>
+  </main>
+
+  <div class="menu-popover is-hidden" id="menuPopover" role="menu">
+    <button type="button" role="menuitem" data-create-kind="group">Создать группу</button>
+    <button type="button" role="menuitem" data-create-kind="dm">Начать диалог</button>
+    <div class="menu-info" id="menuInfo"></div>
+  </div>
+  <div class="modal-backdrop is-hidden" id="createModal" role="dialog" aria-modal="true" aria-labelledby="createTitle">
+    <form class="modal glass-card" id="createForm">
+      <button class="modal-close icon-button" type="button" data-close-modal aria-label="Закрыть">×</button>
+      <h2 id="createTitle">Создать группу</h2><p class="modal-description" id="createDescription">Придумайте название для новой беседы.</p>
+      <label class="field-label" for="createName" id="createLabel">Название группы</label><input id="createName" type="text" maxlength="80" autocomplete="off" required>
+      <p class="form-error" id="createError" aria-live="polite"></p><button class="primary-button modal-submit" type="submit">Создать</button>
+    </form>
+  </div>
+  <div class="modal-backdrop is-hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <section class="modal settings-modal glass-card">
+      <button class="modal-close icon-button" type="button" data-close-modal aria-label="Закрыть">×</button>
+      <h2 id="settingsTitle">Настройки</h2><label class="field-label" for="usernameInput">Ваше имя</label><input id="usernameInput" type="text" maxlength="40" autocomplete="nickname">
+      <fieldset class="setting-group"><legend>Палитра</legend><div class="choice-row palette-choices">
+        <button type="button" class="choice-chip" data-theme-choice="pink">Розовая</button><button type="button" class="choice-chip" data-theme-choice="green">Зелёная</button><button type="button" class="choice-chip" data-theme-choice="patriot">ПАТРИОТ</button><button type="button" class="choice-chip" data-theme-choice="beige">Светлая</button>
+      </div></fieldset>
+      <fieldset class="setting-group"><legend>Размер текста сообщений</legend><div class="choice-row">
+        <button type="button" class="choice-chip" data-font-size="13">13 px</button><button type="button" class="choice-chip" data-font-size="15">15 px</button><button type="button" class="choice-chip" data-font-size="17">17 px</button>
+      </div></fieldset>
+      <button class="reset-button" id="resetSettings" type="button">Сбросить по умолчанию</button>
+    </section>
+  </div>
+</body>
+</html>
+
+
+
+
