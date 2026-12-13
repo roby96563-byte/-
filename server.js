@@ -238,14 +238,16 @@ function requireRoomMember(socket, roomId) {
 }
 
 function peerSockets(room, socket, activeOnly = false) {
-  const peerKeys = room.members.filter((key) => key !== socket.usernameKey);
-  return [...clients].filter((client) =>
-    client !== socket &&
-    client.authenticated &&
-    client.readyState === WebSocket.OPEN &&
-    peerKeys.includes(client.usernameKey) &&
-    client.joinedRooms.has(room.id) &&
-    (!activeOnly || client.activeCalls.has(room.id))
+  const targetKey = room.members.find((key) => key && key !== socket.usernameKey);
+  if (!targetKey) return [];
+  return [...clients].filter((target) =>
+    target.usernameKey &&
+    target.usernameKey === targetKey &&
+    target.usernameKey !== socket.usernameKey &&
+    target.authenticated &&
+    target.readyState === WebSocket.OPEN &&
+    target.joinedRooms.has(room.id) &&
+    (!activeOnly || target.activeCalls.has(room.id))
   );
 }
 
@@ -287,10 +289,11 @@ function relayCallSignal(socket, event) {
 
 function endActiveCalls(socket) {
   for (const roomId of socket.activeCalls || []) {
-    for (const peer of clients) {
-      if (peer !== socket && peer.readyState === WebSocket.OPEN && peer.activeCalls.has(roomId)) {
-        send(peer, { type: 'call_end', roomId, username: socket.username });
-        peer.activeCalls.delete(roomId);
+    for (const target of clients) {
+      if (target.usernameKey && target.usernameKey !== socket.usernameKey &&
+          target.readyState === WebSocket.OPEN && target.activeCalls.has(roomId)) {
+        send(target, { type: 'call_end', roomId, username: socket.username });
+        target.activeCalls.delete(roomId);
       }
     }
   }

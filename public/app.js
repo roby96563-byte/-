@@ -49,6 +49,8 @@
   let ringtoneCycleTimer = null;
   const ringtoneTimers = new Set();
   const ringtoneOscillators = new Set();
+  const activePeerConnections = new Set();
+  let activeLocalStream = null;
 
   function loadSettings() {
     try {
@@ -466,7 +468,7 @@
       error.name = 'NotSupportedError';
       throw error;
     }
-    return navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: { ideal: true },
         noiseSuppression: { ideal: true },
@@ -475,29 +477,64 @@
       },
       video: false
     });
+    const audioTrack = stream.getAudioTracks()[0];
+    if (audioTrack) {
+      if (typeof audioTrack.applyConstraints === 'function') {
+        try {
+          await audioTrack.applyConstraints({
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          }).catch(() => {});
+        } catch {}
+      }
+      console.log('[WebRTC] Microphone settings:', audioTrack.getSettings());
+    }
+    return stream;
   }
 
   function serializeDescription(description) {
     return { type: description.type, sdp: description.sdp };
   }
 
-  function createPeerConnection(call) {
-    if (remoteAudio.srcObject) {
-      remoteAudio.pause();
-      remoteAudio.srcObject = null;
+  function closePeerConnection(pc) {
+    if (!pc) return;
+    pc.onicecandidate = null;
+    pc.ontrack = null;
+    pc.onconnectionstatechange = null;
+    try { pc.close(); } catch {}
+    activePeerConnections.delete(pc);
+    console.log('[WebRTC] Active RTCPeerConnection count:', activePeerConnections.size);
+  }
+
+  function releaseActivePeerResources(preserveStream = null) {
+    for (const pc of [...activePeerConnections]) closePeerConnection(pc);
+    const streams = new Set([activeLocalStream, state.call && state.call.localStream]);
+    for (const stream of streams) {
+      if (stream && stream !== preserveStream) stream.getTracks().forEach((track) => track.stop());
     }
+    activeLocalStream = preserveStream;
+    remoteAudio.pause();
+    remoteAudio.srcObject = null;
+  }
+
+  function createPeerConnection(call) {
+    releaseActivePeerResources(call.localStream);
     const pc = new RTCPeerConnection(getRtcConfiguration());
     call.pc = pc;
+    activePeerConnections.add(pc);
+    activeLocalStream = call.localStream;
+    console.log('[WebRTC] Active RTCPeerConnection count:', activePeerConnections.size);
     call.remoteStream = null;
     for (const track of call.localStream.getAudioTracks()) pc.addTrack(track, call.localStream);
 
     pc.ontrack = (event) => {
-      const remoteStream = event.streams && event.streams[0];
-      const isRemoteAudioTrack = Boolean(
-        remoteStream && event.track && event.track.kind === 'audio' &&
-        remoteStream.getAudioTracks().some((track) => track.id === event.track.id)
-      );
-      if (!isRemoteAudioTrack || state.call !== call) return;
+      const localStream = call.localStream;
+      if (!event.track || !localStream) return;
+      const localIds = new Set(localStream.getTracks().map((t) => t.id));
+      if (localIds.has(event.track.id)) return;
+      if (event.track.kind !== 'audio' || state.call !== call) return;
+      const remoteStream = new MediaStream([event.track]);
       remoteAudio.pause();
       remoteAudio.srcObject = null;
       call.remoteStream = remoteStream;
@@ -565,13 +602,9 @@
     clearInterval(call.timer);
     clearTimeout(call.disconnectTimer);
     clearTimeout(call.ringTimer);
-    if (call.pc) {
-      call.pc.onicecandidate = null;
-      call.pc.ontrack = null;
-      call.pc.onconnectionstatechange = null;
-      try { call.pc.close(); } catch {}
-    }
+    if (call.pc) closePeerConnection(call.pc);
     if (call.localStream) call.localStream.getTracks().forEach((track) => track.stop());
+    if (activeLocalStream === call.localStream) activeLocalStream = null;
     remoteAudio.pause();
     remoteAudio.srcObject = null;
   }
@@ -636,6 +669,7 @@
       showCallError(call, { name: 'NetworkError' });
       return;
     }
+    releaseActivePeerResources();
     startRingtone('outgoing');
     getMicrophoneStream().then(async (stream) => {
       if (state.call !== call) {
@@ -692,8 +726,10 @@
 
   async function acceptIncomingCall() {
     const call = state.call;
-    if (!call || call.role !== 'incoming') return;
+    if (!call || call.role !== 'incoming' || call.accepting) return;
+    call.accepting = true;
     disableRingtoneAudioNodes();
+    releaseActivePeerResources();
     unlockRemoteAudio();
     try {
       call.localStream = await getMicrophoneStream();
