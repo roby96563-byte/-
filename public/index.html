@@ -25,7 +25,7 @@
     <path d="M336 389c51 23 90 53 112 99 19 41 29 82 66 111 50 39 118 50 182 67 79 21 151 42 190 90H336V389Z" fill="url(#lower-wave)" opacity=".96"/>
   </svg>
 
-  <main class="app-shell" id="appShell">
+  <main class="app-shell auth-locked" id="appShell">
     <aside class="sidebar" aria-label="Список чатов">
       <div class="sidebar-top"><div class="tabs" role="tablist" aria-label="Тип чатов">
         <button class="tab is-active" id="groupsTab" role="tab" aria-selected="true" data-kind="group">группы</button>
@@ -55,6 +55,7 @@
           <button class="icon-button back-button" id="backButton" type="button" aria-label="Назад к чатам">‹</button>
           <div class="chat-heading"><h1 id="chatTitle"></h1><p id="chatStatus"></p></div>
           <button class="icon-button call-button is-hidden" id="callButton" type="button" title="Позвонить" aria-label="Позвонить"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.2 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.8a2 2 0 0 1-.45 2.11L8.1 9.9a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.9.34 1.84.58 2.8.7A2 2 0 0 1 22 16.92Z"/></svg></button>
+          <button class="invite-button is-hidden" id="inviteButton" type="button" title="Пригласить участника">Пригласить</button>
           <button class="icon-button top-menu" id="chatMenuButton" type="button" aria-label="Меню">≡</button>
         </header>
         <div class="call-panel is-hidden" id="callPanel" role="status" aria-live="polite">
@@ -71,6 +72,25 @@
     </section>
   </main>
 
+  <div class="auth-overlay" id="authOverlay">
+    <section class="auth-card glass-card" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+      <h1 id="authTitle">Вход в мессенджер</h1>
+      <p class="auth-description">Войдите в аккаунт или зарегистрируйте новый ник.</p>
+      <div class="auth-tabs" role="tablist" aria-label="Способ входа">
+        <button class="auth-tab is-active" type="button" role="tab" aria-selected="true" data-auth-mode="login">Вход</button>
+        <button class="auth-tab" type="button" role="tab" aria-selected="false" data-auth-mode="register">Регистрация</button>
+      </div>
+      <form id="authForm">
+        <label class="field-label" for="authUsername">Ник</label>
+        <input id="authUsername" type="text" maxlength="40" autocomplete="username" required>
+        <label class="field-label" for="authPassword">Пароль</label>
+        <input id="authPassword" type="password" maxlength="1024" autocomplete="current-password" required>
+        <p class="form-error" id="authError" aria-live="polite"></p>
+        <button class="primary-button modal-submit" id="authSubmit" type="submit">Войти</button>
+      </form>
+    </section>
+  </div>
+
   <div class="menu-popover is-hidden" id="menuPopover" role="menu">
     <button type="button" role="menuitem" data-create-kind="group">Создать группу</button>
     <button type="button" role="menuitem" data-create-kind="dm">Начать диалог</button>
@@ -84,10 +104,21 @@
       <p class="form-error" id="createError" aria-live="polite"></p><button class="primary-button modal-submit" type="submit">Создать</button>
     </form>
   </div>
+  <div class="modal-backdrop is-hidden" id="inviteModal" role="dialog" aria-modal="true" aria-labelledby="inviteTitle">
+    <form class="modal glass-card" id="inviteForm">
+      <button class="modal-close icon-button" type="button" data-close-modal aria-label="Закрыть">×</button>
+      <h2 id="inviteTitle">Пригласить в группу</h2>
+      <p class="modal-description">Добавьте участника по его нику.</p>
+      <label class="field-label" for="inviteName">Ник пользователя</label>
+      <input id="inviteName" type="text" maxlength="40" autocomplete="username" required>
+      <p class="form-error" id="inviteError" aria-live="polite"></p>
+      <button class="primary-button modal-submit" type="submit">Пригласить</button>
+    </form>
+  </div>
   <div class="modal-backdrop is-hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
     <section class="modal settings-modal glass-card">
       <button class="modal-close icon-button" type="button" data-close-modal aria-label="Закрыть">×</button>
-      <h2 id="settingsTitle">Настройки</h2><label class="field-label" for="usernameInput">Ваше имя</label><input id="usernameInput" type="text" maxlength="40" autocomplete="nickname">
+      <h2 id="settingsTitle">Настройки</h2><label class="field-label" for="usernameInput">Ник аккаунта</label><input id="usernameInput" type="text" maxlength="40" autocomplete="nickname" readonly>
       <fieldset class="setting-group"><legend>Палитра</legend><div class="choice-row palette-choices">
         <button type="button" class="choice-chip" data-theme-choice="pink">Розовая</button><button type="button" class="choice-chip" data-theme-choice="green">Зелёная</button><button type="button" class="choice-chip" data-theme-choice="patriot">ПАТРИОТ</button><button type="button" class="choice-chip" data-theme-choice="beige">Светлая</button>
       </div></fieldset>

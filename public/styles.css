@@ -171,6 +171,24 @@ body[data-theme="beige"] .composer { background: rgba(255,255,255,.62); }
 body[data-theme="beige"] .menu-popover { background: rgba(247,240,230,.98); }
 body[data-theme="beige"] .modal input { background: rgba(255,255,255,.56); }
 
+
+.app-shell.auth-locked { visibility: hidden; pointer-events: none; }
+.auth-overlay { position: fixed; z-index: 30; inset: 0; display: grid; place-items: center; padding: 18px; background: rgba(5,3,8,.35); -webkit-backdrop-filter: blur(7px); backdrop-filter: blur(7px); }
+.auth-card { width: min(100%, 360px); padding: 27px 26px 25px; box-shadow: 0 22px 70px rgba(0,0,0,.32); }
+.auth-card h1 { margin: 0 0 7px; font-size: 19px; font-weight: 650; }
+.auth-description { margin: 0 0 18px; color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
+.auth-tabs { display: flex; padding: 3px; border-radius: 9px; background: rgba(0,0,0,.2); gap: 3px; }
+.auth-tab { flex: 1; min-height: 34px; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); cursor: pointer; font-size: 12px; }
+.auth-tab.is-active { background: var(--pink); color: #fff; }
+.auth-card input { width: 100%; height: 41px; padding: 0 12px; border: 1px solid var(--glass-border); border-radius: 9px; outline: 0; background: rgba(0,0,0,.2); color: var(--text-primary); }
+.auth-card input:focus { border-color: var(--pink); box-shadow: 0 0 0 2px rgba(255,20,138,.15); }
+.auth-card .field-label { margin-top: 13px; }
+.auth-card .form-error { min-height: 17px; }
+.auth-card button:disabled { opacity: .7; cursor: wait; }
+.invite-button { min-height: 32px; padding: 0 11px; border: 1px solid var(--glass-border); border-radius: 9px; background: var(--glass); color: var(--text-primary); cursor: pointer; font-size: 11px; }
+.invite-button:hover { border-color: var(--pink); color: var(--pink); }
+.chat-header .invite-button { position: absolute; top: 22px; right: 103px; }
+body[data-theme="beige"] .auth-card input { background: rgba(255,255,255,.56); }
 .call-button svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .chat-header .call-button { position: absolute; top: 21px; right: 61px; }
 .call-button:hover { color: var(--pink); }
@@ -221,6 +239,7 @@ body[data-theme="beige"] .modal input { background: rgba(255,255,255,.56); }
   .top-menu { right: 10px; top: 14px; }
   .chat-header .top-menu { position: static; }
   .chat-header .call-button { position: static; }
+  .chat-header .invite-button { position: static; min-height: 30px; padding: 0 8px; font-size: 10px; }
   .call-panel { width: calc(100% - 24px); align-items: flex-start; margin-top: 9px; padding: 9px; gap: 8px; }
   .call-actions { gap: 5px; }
   .call-control { min-height: 31px; padding: 0 9px; font-size: 10px; }

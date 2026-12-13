@@ -4,10 +4,11 @@
   const DEFAULT_SETTINGS = { username: 'Гость', theme: 'pink', fontSize: 15 };
   const SETTINGS_KEY = 'wave-messenger-settings';
   const UNREAD_KEY = 'wave-messenger-unread';
-  const CLIENT_ID_KEY = 'wave-messenger-client-id';
+  const SESSION_TOKEN_KEY = 'wave-messenger-session-token';
   const state = {
     settings: loadSettings(),
-    clientId: loadClientId(),
+    sessionToken: loadSessionToken(),
+    authenticated: false,
     unread: loadUnread(),
     rooms: [],
     messages: new Map(),
@@ -22,6 +23,7 @@
     isTyping: false,
     animateMessageId: null,
     createKind: 'group',
+    authMode: 'login',
     call: null
   };
 
@@ -38,6 +40,9 @@
   const settingsModal = $('#settingsModal');
   const callPanel = $('#callPanel');
   const remoteAudio = $('#remote-audio');
+  const authOverlay = $('#authOverlay');
+  const authError = $('#authError');
+  const inviteModal = $('#inviteModal');
 
   function loadSettings() {
     try {
@@ -48,16 +53,9 @@
       return loaded;
     } catch { return { ...DEFAULT_SETTINGS }; }
   }
-  function loadClientId() {
-    try {
-      const existing = localStorage.getItem(CLIENT_ID_KEY);
-      if (existing) return existing;
-      const id = window.crypto && typeof window.crypto.randomUUID === 'function'
-        ? window.crypto.randomUUID()
-        : 'client-' + Date.now().toString(36) + Math.random().toString(36).slice(2);
-      localStorage.setItem(CLIENT_ID_KEY, id);
-      return id;
-    } catch { return 'client-' + Date.now().toString(36) + Math.random().toString(36).slice(2); }
+  function loadSessionToken() {
+    try { return localStorage.getItem(SESSION_TOKEN_KEY) || ''; }
+    catch { return ''; }
   }
   function loadUnread() {
     try { return JSON.parse(localStorage.getItem(UNREAD_KEY) || '{}'); }
@@ -72,6 +70,11 @@
     $('#profileName').textContent = state.settings.username;
   }
 
+  function setAuthLocked(locked) {
+    appShell.classList.toggle('auth-locked', locked);
+    authOverlay.classList.toggle('is-hidden', !locked);
+  }
+
   function connect() {
     if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
     const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -80,8 +83,8 @@
 
     ws.addEventListener('open', () => {
       state.reconnectDelay = 1000;
-      send({ type: 'auth', username: state.settings.username, clientId: state.clientId });
-      if (state.activeRoomId) send({ type: 'join_room', roomId: state.activeRoomId });
+      if (state.sessionToken) send({ type: 'auth_token', token: state.sessionToken });
+      else setAuthLocked(true);
       setConnectionStatus();
     });
     ws.addEventListener('message', (event) => {
@@ -89,7 +92,11 @@
       try { payload = JSON.parse(event.data); } catch { return; }
       handleServerEvent(payload);
     });
-    ws.addEventListener('close', () => { finishCall(false); scheduleReconnect(); });
+    ws.addEventListener('close', () => {
+      $('#authSubmit').disabled = false;
+      finishCall(false);
+      scheduleReconnect();
+    });
     ws.addEventListener('error', () => ws.close());
   }
 
@@ -109,6 +116,47 @@
   }
 
   function handleServerEvent(event) {
+    if (event.type === 'auth_success') {
+      state.sessionToken = event.token;
+      state.authenticated = true;
+      try { localStorage.setItem(SESSION_TOKEN_KEY, event.token); } catch {}
+      if (event.user && event.user.username) {
+        state.settings.username = event.user.username;
+        saveSettings();
+        applySettings();
+      }
+      authError.textContent = '';
+      $('#authPassword').value = '';
+      $('#authSubmit').disabled = false;
+      setAuthLocked(false);
+      renderRooms();
+      if (state.activeRoomId && state.rooms.some((room) => room.id === state.activeRoomId)) {
+        send({ type: 'join_room', roomId: state.activeRoomId });
+      }
+      return;
+    }
+    if (event.type === 'auth_error') {
+      state.authenticated = false;
+      state.sessionToken = '';
+      try { localStorage.removeItem(SESSION_TOKEN_KEY); } catch {}
+      state.rooms = [];
+      state.messages.clear();
+      state.activeRoomId = null;
+      state.unread = {};
+      state.typingUsers.clear();
+      appShell.classList.remove('chat-open');
+      chatView.classList.add('is-hidden');
+      emptyView.classList.remove('is-hidden');
+      messagesInner.replaceChildren();
+      saveUnread();
+      renderRooms();
+      setAuthLocked(true);
+      authError.textContent = event.message || event.error || 'Не удалось войти.';
+      $('#authSubmit').disabled = false;
+      return;
+    }
+    if (!state.authenticated) return;
+
     if (event.type === 'presence') {
       state.rooms = Array.isArray(event.rooms) ? event.rooms : [];
       state.onlineCount = Number(event.onlineCount) || 0;
@@ -126,8 +174,7 @@
       if (roomId === state.activeRoomId) {
         state.animateMessageId = event.message.author === state.settings.username ? event.message.id : null;
         renderMessages(true);
-      }
-      else if (event.message.author !== state.settings.username) {
+      } else if (event.message.author !== state.settings.username) {
         state.unread[roomId] = (state.unread[roomId] || 0) + 1;
         saveUnread();
         renderRooms();
@@ -137,7 +184,13 @@
       else state.typingUsers.delete(event.username);
       setConnectionStatus();
     } else if (event.type === 'room_created') {
+      hideModal(createModal);
+      $('#createForm button[type="submit"]').disabled = false;
       openRoom(event.roomId);
+    } else if (event.type === 'invite_result') {
+      inviteModal.classList.add('is-hidden');
+      $('#chatStatus').textContent = event.username + ' добавлен(а) в группу';
+      setTimeout(setConnectionStatus, 2200);
     } else if (event.type === 'call_offer') {
       handleIncomingOffer(event);
     } else if (event.type === 'call_answer') {
@@ -149,7 +202,11 @@
     } else if (event.type === 'call_end') {
       if (state.call && state.call.roomId === event.roomId) finishCall(false);
     } else if (event.type === 'error') {
-      if (!createModal.classList.contains('is-hidden')) $('#createError').textContent = event.message;
+      const message = event.message || event.error || 'Не удалось выполнить действие.';
+      if (!createModal.classList.contains('is-hidden')) {
+        $('#createError').textContent = message;
+        $('#createForm button[type="submit"]').disabled = false;
+      } else if (!inviteModal.classList.contains('is-hidden')) $('#inviteError').textContent = message;
     }
   }
 
@@ -251,7 +308,7 @@
       throw error;
     }
     return navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       video: false
     });
   }
@@ -261,19 +318,26 @@
   }
 
   function createPeerConnection(call) {
+    if (remoteAudio.srcObject) {
+      remoteAudio.pause();
+      remoteAudio.srcObject = null;
+    }
     const pc = new RTCPeerConnection(getRtcConfiguration());
     call.pc = pc;
-    call.remoteStream = new MediaStream();
+    call.remoteStream = null;
     for (const track of call.localStream.getAudioTracks()) pc.addTrack(track, call.localStream);
 
     pc.ontrack = (event) => {
-      const incomingTracks = event.streams && event.streams[0]
-        ? event.streams[0].getAudioTracks()
-        : [event.track];
-      for (const track of incomingTracks) {
-        if (!call.remoteStream.getTracks().some((existing) => existing.id === track.id)) call.remoteStream.addTrack(track);
-      }
-      remoteAudio.srcObject = call.remoteStream;
+      const remoteStream = event.streams && event.streams[0];
+      const isRemoteAudioTrack = Boolean(
+        remoteStream && event.track && event.track.kind === 'audio' &&
+        remoteStream.getAudioTracks().some((track) => track.id === event.track.id)
+      );
+      if (!isRemoteAudioTrack || state.call !== call) return;
+      remoteAudio.pause();
+      remoteAudio.srcObject = null;
+      call.remoteStream = remoteStream;
+      remoteAudio.srcObject = remoteStream;
       const playResult = remoteAudio.play();
       if (playResult && typeof playResult.catch === 'function') playResult.catch(() => {});
     };
@@ -344,9 +408,8 @@
       try { call.pc.close(); } catch {}
     }
     if (call.localStream) call.localStream.getTracks().forEach((track) => track.stop());
-    if (call.remoteStream) call.remoteStream.getTracks().forEach((track) => track.stop());
-    if (remoteAudio.srcObject === call.remoteStream) remoteAudio.srcObject = null;
     remoteAudio.pause();
+    remoteAudio.srcObject = null;
   }
 
   function finishCall(sendEnd) {
@@ -378,7 +441,11 @@
 
   function startCall() {
     const room = state.rooms.find((item) => item.id === state.activeRoomId);
-    if (!room || room.kind !== 'dm' || state.call) return;
+    if (!room || room.kind !== 'dm') return;
+    if (state.call) {
+      if (state.call.role !== 'error') return;
+      finishCall(false);
+    }
     const call = {
       role: 'outgoing',
       roomId: room.id,
@@ -636,6 +703,7 @@
     appShell.classList.add('chat-open');
     $('#chatTitle').textContent = room.title;
     $('#callButton').classList.toggle('is-hidden', room.kind !== 'dm');
+    $('#inviteButton').classList.toggle('is-hidden', room.kind !== 'group');
     renderRooms();
     setKindTabs();
     setConnectionStatus();
@@ -723,6 +791,7 @@
     $('#createDescription').textContent = isGroup ? 'Придумайте название для новой беседы.' : 'Укажите имя собеседника.';
     $('#createLabel').textContent = isGroup ? 'Название группы' : 'Имя собеседника';
     $('#createName').value = '';
+    $('#createName').setAttribute('autocomplete', isGroup ? 'off' : 'username');
     $('#createError').textContent = '';
     menuPopover.classList.add('is-hidden');
     createModal.classList.remove('is-hidden');
@@ -751,23 +820,15 @@
       $('#createError').textContent = 'Нет соединения. Попробуйте ещё раз через секунду.';
       return;
     }
-    send({ type: 'create_room', kind: state.createKind, title });
-    hideModal(createModal);
+    $('#createForm button[type="submit"]').disabled = true;
+    if (state.createKind === 'dm') send({ type: 'create_room', kind: 'dm', targetUsername: title });
+    else send({ type: 'create_room', kind: 'group', title });
   });
 
   $('#settingsButton').addEventListener('click', () => {
     $('#usernameInput').value = state.settings.username;
     updateSettingChips();
     settingsModal.classList.remove('is-hidden');
-    $('#usernameInput').focus();
-  });
-  $('#usernameInput').addEventListener('input', () => {
-    const username = $('#usernameInput').value.trim().replace(/\s+/g, ' ').slice(0, 40) || 'Гость';
-    state.settings.username = username;
-    saveSettings();
-    applySettings();
-    send({ type: 'auth', username, clientId: state.clientId });
-    if (state.activeRoomId) renderMessages();
   });
   document.querySelectorAll('[data-theme-choice]').forEach((button) => {
     button.addEventListener('click', () => {
@@ -786,10 +847,9 @@
     document.querySelectorAll('[data-font-size]').forEach((button) => button.classList.toggle('is-selected', Number(button.dataset.fontSize) === Number(state.settings.fontSize)));
   }
   $('#resetSettings').addEventListener('click', () => {
-    state.settings = { ...DEFAULT_SETTINGS };
+    state.settings.theme = DEFAULT_SETTINGS.theme;
+    state.settings.fontSize = DEFAULT_SETTINGS.fontSize;
     saveSettings(); applySettings(); updateSettingChips();
-    $('#usernameInput').value = state.settings.username;
-    send({ type: 'auth', username: state.settings.username, clientId: state.clientId });
   });
 
   $('#composer').addEventListener('submit', (event) => {
@@ -837,6 +897,40 @@
   $('#emptyMenuButton').addEventListener('click', toggleMenu);
   $('#chatMenuButton').addEventListener('click', toggleMenu);
   $('#callButton').addEventListener('click', startCall);
+  $('#inviteButton').addEventListener('click', () => {
+    $('#inviteName').value = '';
+    $('#inviteError').textContent = '';
+    inviteModal.classList.remove('is-hidden');
+    setTimeout(() => $('#inviteName').focus(), 0);
+  });
+  $('#inviteForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const username = $('#inviteName').value.trim();
+    if (!username) { $('#inviteError').textContent = 'Укажите ник пользователя.'; return; }
+    if (!state.activeRoomId) return;
+    send({ type: 'invite_to_group', roomId: state.activeRoomId, username });
+  });
+  document.querySelectorAll('[data-auth-mode]').forEach((button) => button.addEventListener('click', () => setAuthMode(button.dataset.authMode)));
+  function setAuthMode(mode) {
+    state.authMode = mode === 'register' ? 'register' : 'login';
+    document.querySelectorAll('[data-auth-mode]').forEach((button) => {
+      const selected = button.dataset.authMode === state.authMode;
+      button.classList.toggle('is-active', selected);
+      button.setAttribute('aria-selected', String(selected));
+    });
+    $('#authTitle').textContent = state.authMode === 'register' ? 'Создать аккаунт' : 'Вход в мессенджер';
+    $('#authSubmit').textContent = state.authMode === 'register' ? 'Зарегистрироваться' : 'Войти';
+    authError.textContent = '';
+  }
+  $('#authForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) { authError.textContent = 'Нет соединения. Попробуйте ещё раз.'; return; }
+    const username = $('#authUsername').value.trim();
+    const password = $('#authPassword').value;
+    if (!username || !password) { authError.textContent = 'Введите ник и пароль.'; return; }
+    $('#authSubmit').disabled = true;
+    send({ type: state.authMode, username, password });
+  });
   function toggleMenu(event) {
     const rect = event.currentTarget.getBoundingClientRect();
     menuPopover.style.top = Math.max(8, rect.bottom + 5) + 'px';
@@ -851,12 +945,12 @@
   document.querySelectorAll('[data-close-modal]').forEach((button) => button.addEventListener('click', () => {
     hideModal(button.closest('.modal-backdrop'));
   }));
-  [createModal, settingsModal].forEach((modal) => modal.addEventListener('pointerdown', (event) => {
+  [createModal, settingsModal, inviteModal].forEach((modal) => modal.addEventListener('pointerdown', (event) => {
     if (event.target === modal) hideModal(modal);
   }));
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
-      hideModal(createModal); hideModal(settingsModal); menuPopover.classList.add('is-hidden');
+      hideModal(createModal); hideModal(settingsModal); hideModal(inviteModal); menuPopover.classList.add('is-hidden');
     }
   });
 
