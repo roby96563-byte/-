@@ -930,8 +930,11 @@
     const username = $('#authUsername').value.trim();
     const password = $('#authPassword').value;
     if (!username || !password) { authError.textContent = 'Введите ник и пароль.'; return; }
+    const activeTab = document.querySelector('[data-auth-mode].is-active');
+    const authType = activeTab && activeTab.dataset.authMode === 'register' ? 'register' : 'login';
+    state.authMode = authType;
     $('#authSubmit').disabled = true;
-    send({ type: state.authMode, username, password });
+    send({ type: authType, username, password });
   });
   function toggleMenu(event) {
     const rect = event.currentTarget.getBoundingClientRect();
