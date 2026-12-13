@@ -246,7 +246,6 @@ function peerSockets(room, socket, activeOnly = false) {
     target.usernameKey !== socket.usernameKey &&
     target.authenticated &&
     target.readyState === WebSocket.OPEN &&
-    target.joinedRooms.has(room.id) &&
     (!activeOnly || target.activeCalls.has(room.id))
   );
 }

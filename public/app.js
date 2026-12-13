@@ -435,8 +435,11 @@
 
   function unlockRemoteAudio() {
     remoteAudio.muted = false;
+    remoteAudio.volume = 1;
     const playResult = remoteAudio.play();
-    if (playResult && typeof playResult.catch === 'function') playResult.catch(() => {});
+    if (playResult && typeof playResult.catch === 'function') {
+      playResult.catch((error) => console.warn('[WebRTC] Remote audio playback failed:', error));
+    }
   }
 
   function microphoneErrorText(error) {
@@ -526,7 +529,15 @@
     activeLocalStream = call.localStream;
     console.log('[WebRTC] Active RTCPeerConnection count:', activePeerConnections.size);
     call.remoteStream = null;
-    for (const track of call.localStream.getAudioTracks()) pc.addTrack(track, call.localStream);
+    for (const track of call.localStream.getAudioTracks()) {
+      track.enabled = !call.muted;
+      const sender = pc.addTrack(track, call.localStream);
+      console.log('[WebRTC] Local audio sender:', {
+        enabled: track.enabled,
+        settings: track.getSettings(),
+        senderTrackId: sender.track && sender.track.id
+      });
+    }
 
     pc.ontrack = (event) => {
       const localStream = call.localStream;
@@ -534,13 +545,30 @@
       const localIds = new Set(localStream.getTracks().map((t) => t.id));
       if (localIds.has(event.track.id)) return;
       if (event.track.kind !== 'audio' || state.call !== call) return;
+      console.log('[WebRTC] Remote audio track received:', {
+        id: event.track.id,
+        readyState: event.track.readyState,
+        muted: event.track.muted
+      });
+      event.track.onunmute = () => {
+        console.log('[WebRTC] Remote audio track unmuted:', event.track.id);
+        remoteAudio.muted = false;
+        const playResult = remoteAudio.play();
+        if (playResult && typeof playResult.catch === 'function') {
+          playResult.catch((error) => console.warn('[WebRTC] Remote audio playback failed:', error));
+        }
+      };
       const remoteStream = new MediaStream([event.track]);
       remoteAudio.pause();
       remoteAudio.srcObject = null;
       call.remoteStream = remoteStream;
       remoteAudio.srcObject = remoteStream;
+      remoteAudio.muted = false;
+      remoteAudio.volume = 1;
       const playResult = remoteAudio.play();
-      if (playResult && typeof playResult.catch === 'function') playResult.catch(() => {});
+      if (playResult && typeof playResult.catch === 'function') {
+        playResult.catch((error) => console.warn('[WebRTC] Remote audio playback failed:', error));
+      }
     };
     pc.onicecandidate = (event) => {
       if (!event.candidate || state.call !== call) return;
@@ -550,6 +578,9 @@
     };
     pc.onconnectionstatechange = () => {
       if (state.call !== call) return;
+      console.log('[WebRTC] Connection state:', pc.connectionState,
+        'ICE state:', pc.iceConnectionState,
+        'signaling state:', pc.signalingState);
       if (pc.connectionState === 'connected') {
         clearTimeout(call.disconnectTimer);
         if (call.role === 'active') startCallTimer(call);
@@ -561,6 +592,9 @@
       } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
         finishCall(false);
       }
+    };
+    pc.oniceconnectionstatechange = () => {
+      console.log('[WebRTC] ICE connection state:', pc.iceConnectionState);
     };
     return pc;
   }
