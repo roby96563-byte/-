@@ -25,14 +25,21 @@ const MIME_TYPES = {
 };
 
 function emptyState() {
-  return { rooms: [], messages: {} };
+  return { users: [], sessions: [], rooms: [], messages: {} };
 }
 
-function normalizeState(state) {
-  if (!state || typeof state !== 'object') return emptyState();
+function normalizeState(input) {
+  if (!input || typeof input !== 'object') return emptyState();
+  const rooms = Array.isArray(input.rooms) ? input.rooms.map((room) => ({
+    ...room,
+    members: Array.isArray(room.members) ? [...new Set(room.members.filter((key) => typeof key === 'string'))] : [],
+    ownerKey: typeof room.ownerKey === 'string' ? room.ownerKey : null
+  })) : [];
   return {
-    rooms: Array.isArray(state.rooms) ? state.rooms : [],
-    messages: state.messages && typeof state.messages === 'object' ? state.messages : {}
+    users: Array.isArray(input.users) ? input.users : [],
+    sessions: Array.isArray(input.sessions) ? input.sessions : [],
+    rooms,
+    messages: input.messages && typeof input.messages === 'object' ? input.messages : {}
   };
 }
 
@@ -43,8 +50,9 @@ try {
 } catch (error) {
   if (error.code !== 'ENOENT') console.error('Could not read state.json; starting with empty state:', error.message);
   state = emptyState();
-  fs.writeFileSync(`${STATE_FILE}.tmp`, JSON.stringify(state, null, 2));
-  fs.renameSync(`${STATE_FILE}.tmp`, STATE_FILE);
+  fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+  fs.writeFileSync(STATE_FILE + '.tmp', JSON.stringify(state, null, 2));
+  fs.renameSync(STATE_FILE + '.tmp', STATE_FILE);
 }
 
 let saveQueue = Promise.resolve();
@@ -53,13 +61,18 @@ function saveState() {
   saveQueue = saveQueue
     .catch(() => {})
     .then(async () => {
-      const tempFile = `${STATE_FILE}.tmp`;
+      fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+      const tempFile = STATE_FILE + '.tmp';
       await fs.promises.writeFile(tempFile, snapshot, 'utf8');
       await fs.promises.rename(tempFile, STATE_FILE);
-    })
-    .catch((error) => console.error('Could not save state:', error));
-  return saveQueue;
+    });
+  return saveQueue.catch((error) => {
+    console.error('Could not save state:', error);
+    throw error;
+  });
 }
+
+saveState().catch(() => {});
 
 function safeStaticPath(urlPath, baseDir) {
   let decoded;
@@ -70,7 +83,7 @@ function safeStaticPath(urlPath, baseDir) {
   }
   const normalized = path.normalize(decoded).replace(/^([/\\])+/, '');
   const target = path.resolve(baseDir, normalized || 'index.html');
-  const prefix = baseDir.endsWith(path.sep) ? baseDir : `${baseDir}${path.sep}`;
+  const prefix = baseDir.endsWith(path.sep) ? baseDir : baseDir + path.sep;
   if (target !== baseDir && !target.startsWith(prefix)) return null;
   return target;
 }
@@ -106,13 +119,14 @@ const server = http.createServer((request, response) => {
     response.end('Bad request');
     return;
   }
-
-  // The project-root design reference is available for inspection without exposing source files.
   if (pathname === '/design/дизайн.jpg') {
     serveFile(response, path.join(ROOT, 'дизайн.jpg'));
     return;
   }
-
+  if (pathname === '/design/Патриот.jpg') {
+    serveFile(response, path.join(ROOT, 'Патриот.jpg'));
+    return;
+  }
   const filePath = safeStaticPath(pathname, PUBLIC_DIR);
   if (!filePath) {
     response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -129,109 +143,134 @@ function send(socket, payload) {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
 }
 
-function roomPresence(room) {
-  let onlineCount = 0;
-  for (const client of clients) {
-    if (client.readyState === WebSocket.OPEN && client.joinedRooms.has(room.id)) onlineCount += 1;
-  }
-  return {
-    id: room.id,
-    kind: room.kind,
-    title: room.title,
-    createdAt: room.createdAt,
-    lastMessage: (state.messages[room.id] || []).slice(-1)[0] || null,
-    onlineCount
-  };
+function sendError(socket, message) {
+  send(socket, { type: 'error', error: message, message });
 }
 
-function broadcastPresence() {
-  const rooms = state.rooms.map(roomPresence);
-  const onlineCount = [...clients].filter((client) => client.readyState === WebSocket.OPEN).length;
-  for (const client of clients) send(client, { type: 'presence', rooms, onlineCount });
+function sendAuthError(socket, message) {
+  send(socket, { type: 'auth_error', message });
+}
+
+function findUser(usernameKey) {
+  return state.users.find((user) => user.usernameKey === usernameKey);
 }
 
 function findRoom(roomId) {
   return state.rooms.find((room) => room.id === roomId);
 }
 
-function cleanName(value, fallback = 'Гость') {
-  if (typeof value !== 'string') return fallback;
-  const result = value.trim().replace(/\s+/g, ' ').slice(0, 40);
-  return result || fallback;
+function normalizeUsername(value) {
+  if (typeof value !== 'string') return null;
+  const username = value.trim();
+  if (!username || username.length > 40 || /[\u0000-\u001f\u007f]/.test(username)) return null;
+  return { username, usernameKey: username.toLowerCase() };
 }
 
-function roomParticipants(room) {
-  if (room.kind !== 'dm') return [];
-  if (!Array.isArray(room.participants)) {
-    room.participants = [
-      { clientId: null, username: cleanName(room.createdBy) },
-      { clientId: null, username: cleanName(room.title) }
-    ];
+function verifyPassword(user, password) {
+  if (!user || typeof password !== 'string') return false;
+  try {
+    const salt = Buffer.from(user.salt, 'hex');
+    const expected = Buffer.from(user.passwordHash, 'hex');
+    if (!salt.length || !expected.length) return false;
+    const actual = crypto.scryptSync(password, salt, expected.length);
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
   }
-  room.participants = room.participants
-    .map((participant) => typeof participant === 'string'
-      ? { clientId: null, username: cleanName(participant) }
-      : { clientId: typeof participant.clientId === 'string' ? participant.clientId : null, username: cleanName(participant.username) })
-    .filter((participant) => participant.username);
-  return room.participants;
 }
 
-function isParticipant(participant, socket) {
-  return participant.clientId
-    ? participant.clientId === socket.clientId
-    : participant.username === socket.username;
+function authenticatedSocket(socket, user, token) {
+  socket.authenticated = true;
+  socket.username = user.username;
+  socket.usernameKey = user.usernameKey;
+  socket.sessionToken = token;
 }
 
-function participantSockets(room, excludedSocket, activeOnly = false) {
-  const participants = roomParticipants(room);
-  const ownIndex = participants.findIndex((participant) => isParticipant(participant, excludedSocket));
-  if (ownIndex < 0) return null;
-  const others = participants.filter((_, index) => index !== ownIndex);
-  return [...clients].filter((client) => {
-    if (client === excludedSocket || client.readyState !== WebSocket.OPEN || !client.joinedRooms.has(room.id)) return false;
-    if (activeOnly && !client.activeCalls.has(room.id)) return false;
-    return others.some((participant) => isParticipant(participant, client));
-  });
+function visibleRoom(room, socket) {
+  const lastMessage = (state.messages[room.id] || []).slice(-1)[0] || null;
+  let title = room.title;
+  if (room.kind === 'dm') {
+    const otherKey = room.members.find((key) => key !== socket.usernameKey);
+    const otherUser = otherKey ? findUser(otherKey) : null;
+    title = otherUser ? otherUser.username : room.title;
+  }
+  let onlineCount = 0;
+  for (const client of clients) {
+    if (client.authenticated && client.readyState === WebSocket.OPEN &&
+        client.usernameKey && room.members.includes(client.usernameKey) &&
+        client.joinedRooms.has(room.id)) onlineCount += 1;
+  }
+  return {
+    id: room.id,
+    kind: room.kind,
+    title,
+    createdAt: room.createdAt,
+    lastMessage,
+    onlineCount
+  };
+}
+
+function presenceFor(socket) {
+  const rooms = state.rooms
+    .filter((room) => Array.isArray(room.members) && room.members.includes(socket.usernameKey))
+    .map((room) => visibleRoom(room, socket));
+  const onlineCount = [...clients].filter((client) => client.authenticated && client.readyState === WebSocket.OPEN).length;
+  return { type: 'presence', rooms, onlineCount };
+}
+
+function sendPresence(socket) {
+  if (socket.authenticated) send(socket, presenceFor(socket));
+}
+
+function broadcastPresence(exceptSocket = null) {
+  for (const client of clients) {
+    if (client !== exceptSocket) sendPresence(client);
+  }
+}
+
+function requireRoomMember(socket, roomId) {
+  const room = findRoom(roomId);
+  if (!room || !Array.isArray(room.members) || !room.members.includes(socket.usernameKey)) {
+    sendError(socket, 'Нет доступа к чату');
+    return null;
+  }
+  return room;
+}
+
+function peerSockets(room, socket, activeOnly = false) {
+  const peerKeys = room.members.filter((key) => key !== socket.usernameKey);
+  return [...clients].filter((client) =>
+    client !== socket &&
+    client.authenticated &&
+    client.readyState === WebSocket.OPEN &&
+    peerKeys.includes(client.usernameKey) &&
+    client.joinedRooms.has(room.id) &&
+    (!activeOnly || client.activeCalls.has(room.id))
+  );
 }
 
 function relayCallSignal(socket, event) {
-  const room = findRoom(event.roomId);
-  if (!room || room.kind !== 'dm' || !socket.joinedRooms.has(event.roomId)) {
-    send(socket, { type: 'call_reject', roomId: event.roomId, reason: 'unavailable' });
+  const room = requireRoomMember(socket, event.roomId);
+  if (!room) return;
+  if (room.kind !== 'dm' || room.members.length !== 2) {
+    send(socket, { type: 'call_reject', roomId: room.id, reason: 'unavailable' });
     return;
   }
-  const participants = roomParticipants(room);
-  if (participants.length !== 2) {
-    send(socket, { type: 'call_reject', roomId: room.id, reason: 'forbidden' });
-    return;
-  }
-  if (!participants.some((participant) => isParticipant(participant, socket))) {
-    send(socket, { type: 'call_reject', roomId: room.id, reason: 'forbidden' });
-    return;
-  }
-
   const isOffer = event.type === 'call_offer';
   if ((isOffer || event.type === 'call_answer') && (!event.sdp || typeof event.sdp.sdp !== 'string')) {
     send(socket, { type: 'call_reject', roomId: room.id, reason: 'invalid-sdp' });
     return;
   }
-  const peers = participantSockets(room, socket, !isOffer);
-  if (!peers || (isOffer && peers.length === 0)) {
-    send(socket, { type: 'call_reject', roomId: room.id, reason: 'offline' });
-    return;
-  }
+  const peers = peerSockets(room, socket, !isOffer);
   if (!peers.length) {
     send(socket, { type: 'call_reject', roomId: room.id, reason: 'offline' });
     return;
   }
-
   if (isOffer) {
     socket.activeCalls.add(room.id);
-    // A DM is one-to-one. Route an offer to one active device for the other participant.
     const peer = peers[0];
     peer.activeCalls.add(room.id);
-    const forwarded = { type: event.type, roomId: room.id, sdp: event.sdp, username: socket.username };
-    send(peer, forwarded);
+    send(peer, { type: event.type, roomId: room.id, sdp: event.sdp, username: socket.username });
     return;
   }
 
@@ -240,7 +279,6 @@ function relayCallSignal(socket, event) {
   if (event.type === 'call_ice') forwarded.candidate = event.candidate;
   if (event.type === 'call_reject') forwarded.reason = typeof event.reason === 'string' ? event.reason.slice(0, 80) : 'rejected';
   for (const peer of peers) send(peer, forwarded);
-
   if (event.type === 'call_end' || event.type === 'call_reject') {
     socket.activeCalls.delete(room.id);
     for (const peer of peers) peer.activeCalls.delete(room.id);
@@ -269,90 +307,182 @@ function parseMessage(raw) {
   }
 }
 
+function issueSession(socket, user) {
+  const token = crypto.randomBytes(32).toString('hex');
+  state.sessions.push({
+    token,
+    usernameKey: user.usernameKey,
+    createdAt: new Date().toISOString()
+  });
+  authenticatedSocket(socket, user, token);
+  return token;
+}
+
+async function register(socket, event) {
+  const identity = normalizeUsername(event.username);
+  if (!identity) {
+    sendAuthError(socket, 'Введите ник длиной не более 40 символов.');
+    return;
+  }
+  const password = typeof event.password === 'string' ? event.password : '';
+  if (!password || password.length > 1024) {
+    sendAuthError(socket, 'Введите пароль.');
+    return;
+  }
+  if (findUser(identity.usernameKey)) {
+    sendAuthError(socket, 'Этот ник уже занят');
+    return;
+  }
+  const salt = crypto.randomBytes(16);
+  const passwordHash = crypto.scryptSync(password, salt, 64).toString('hex');
+  const user = {
+    usernameKey: identity.usernameKey,
+    username: identity.username,
+    passwordHash,
+    salt: salt.toString('hex'),
+    createdAt: new Date().toISOString()
+  };
+  state.users.push(user);
+  const token = issueSession(socket, user);
+  await saveState();
+  send(socket, { type: 'auth_ok', username: user.username, usernameKey: user.usernameKey, token });
+  sendPresence(socket);
+  broadcastPresence(socket);
+}
+
+async function login(socket, event) {
+  const identity = normalizeUsername(event.username);
+  const password = typeof event.password === 'string' ? event.password : '';
+  const user = identity ? findUser(identity.usernameKey) : null;
+  if (!verifyPassword(user, password)) {
+    sendAuthError(socket, 'Неверный ник или пароль.');
+    return;
+  }
+  const token = issueSession(socket, user);
+  await saveState();
+  send(socket, { type: 'auth_ok', username: user.username, usernameKey: user.usernameKey, token });
+  sendPresence(socket);
+  broadcastPresence(socket);
+}
+
+async function authenticateToken(socket, token) {
+  if (typeof token !== 'string' || token.length !== 64) {
+    sendAuthError(socket, 'Сессия недействительна. Войдите снова.');
+    return;
+  }
+  const session = state.sessions.find((item) => item.token === token);
+  const user = session && findUser(session.usernameKey);
+  if (!session || !user) {
+    sendAuthError(socket, 'Сессия недействительна. Войдите снова.');
+    return;
+  }
+  authenticatedSocket(socket, user, token);
+  send(socket, { type: 'auth_ok', username: user.username, usernameKey: user.usernameKey, token });
+  sendPresence(socket);
+  broadcastPresence(socket);
+}
+
 wss.on('connection', (socket) => {
   socket.isAlive = true;
-  socket.username = 'Гость';
-  socket.clientId = null;
+  socket.authenticated = false;
+  socket.username = '';
+  socket.usernameKey = '';
+  socket.sessionToken = null;
   socket.joinedRooms = new Set();
   socket.activeCalls = new Set();
   clients.add(socket);
-  broadcastPresence();
 
   socket.on('pong', () => { socket.isAlive = true; });
   socket.on('message', async (raw) => {
     const event = parseMessage(raw);
-    if (!event || typeof event.type !== 'string') return;
+    if (!event || typeof event.type !== 'string') {
+      const error = new Error('Некорректное WebSocket-сообщение.');
+      console.error('WebSocket message handler failed:', error);
+      sendAuthError(socket, error.message);
+      return;
+    }
 
-    if (event.type === 'auth') {
-      const previousUsername = socket.username;
-      socket.username = cleanName(event.username);
-      if (typeof event.clientId === 'string' && event.clientId.length <= 80) socket.clientId = event.clientId;
-      let participantsChanged = false;
-      if (socket.clientId) {
-        for (const room of state.rooms) {
-          if (room.kind !== 'dm') continue;
-          for (const participant of roomParticipants(room)) {
-            if (participant.clientId === socket.clientId && participant.username !== socket.username) {
-              participant.username = socket.username;
-              participantsChanged = true;
-            } else if (participant === roomParticipants(room)[0] && !participant.clientId && participant.username === previousUsername && room.createdBy === previousUsername) {
-              participant.clientId = socket.clientId;
-              participant.username = socket.username;
-              participantsChanged = true;
-            }
-          }
-        }
-      }
-      if (participantsChanged) await saveState();
-      send(socket, { type: 'auth_ok', username: socket.username });
-      broadcastPresence();
+    try {
+    if (!socket.authenticated) {
+      if (event.type === 'register') return await register(socket, event);
+      if (event.type === 'login') return await login(socket, event);
+      if (event.type === 'auth_token') return await authenticateToken(socket, event.token);
+      sendAuthError(socket, 'Войдите или зарегистрируйтесь.');
+      return;
+    }
+
+    if (event.type === 'register' || event.type === 'login') {
+      sendAuthError(socket, 'Вы уже вошли в аккаунт.');
       return;
     }
 
     if (event.type === 'create_room') {
-      if (event.kind !== 'group' && event.kind !== 'dm') return;
-      const title = typeof event.title === 'string' ? event.title.trim().replace(/\s+/g, ' ').slice(0, 80) : '';
-      if (!title) {
-        send(socket, { type: 'error', message: 'Укажите название комнаты.' });
+      if (event.kind === 'group') {
+        const title = typeof event.title === 'string' ? event.title.trim().replace(/\s+/g, ' ').slice(0, 80) : '';
+        if (!title) {
+          sendError(socket, 'Укажите название группы.');
+          return;
+        }
+        const room = {
+          id: crypto.randomUUID(),
+          kind: 'group',
+          title,
+          createdAt: new Date().toISOString(),
+          members: [socket.usernameKey],
+          ownerKey: socket.usernameKey
+        };
+        state.rooms.push(room);
+        state.messages[room.id] = [];
+        await saveState();
+        broadcastPresence();
+        send(socket, { type: 'room_created', roomId: room.id });
         return;
       }
-      const room = {
-        id: crypto.randomUUID(),
-        kind: event.kind,
-        title,
-        createdAt: new Date().toISOString(),
-        createdBy: socket.username
-      };
+
       if (event.kind === 'dm') {
-        room.participants = [
-          { clientId: socket.clientId, username: socket.username },
-          { clientId: null, username: title }
-        ];
+        const target = normalizeUsername(event.targetUsername);
+        if (!target) {
+          sendError(socket, 'Укажите ник собеседника.');
+          return;
+        }
+        if (target.usernameKey === socket.usernameKey) {
+          sendError(socket, 'Нельзя начать диалог с самим собой.');
+          return;
+        }
+        const targetUser = findUser(target.usernameKey);
+        if (!targetUser) {
+          sendError(socket, 'Пользователь не найден');
+          return;
+        }
+        const dmPairKey = [socket.usernameKey, target.usernameKey].sort().join('::');
+        const existing = state.rooms.find((room) => room.kind === 'dm' && room.dmPairKey === dmPairKey);
+        if (existing) {
+          sendPresence(socket);
+          send(socket, { type: 'room_created', roomId: existing.id });
+          return;
+        }
+        const room = {
+          id: crypto.randomUUID(),
+          kind: 'dm',
+          title: targetUser.username,
+          createdAt: new Date().toISOString(),
+          members: [socket.usernameKey, target.usernameKey],
+          ownerKey: null,
+          dmPairKey
+        };
+        state.rooms.push(room);
+        state.messages[room.id] = [];
+        await saveState();
+        broadcastPresence();
+        send(socket, { type: 'room_created', roomId: room.id });
       }
-      state.rooms.push(room);
-      state.messages[room.id] = [];
-      await saveState();
-      broadcastPresence();
-      send(socket, { type: 'room_created', roomId: room.id });
       return;
     }
 
     if (event.type === 'join_room') {
-      const room = findRoom(event.roomId);
-      if (!room) {
-        send(socket, { type: 'error', message: 'Эта комната больше не существует.' });
-        return;
-      }
-      let participantChanged = false;
-      if (room.kind === 'dm' && socket.clientId) {
-        const peer = roomParticipants(room).find((participant) => !participant.clientId && participant.username === socket.username);
-        if (peer) {
-          peer.clientId = socket.clientId;
-          participantChanged = true;
-        }
-      }
+      const room = requireRoomMember(socket, event.roomId);
+      if (!room) return;
       socket.joinedRooms.add(room.id);
-      if (participantChanged) await saveState();
       send(socket, {
         type: 'history',
         roomId: room.id,
@@ -363,17 +493,22 @@ wss.on('connection', (socket) => {
     }
 
     if (event.type === 'send_message') {
-      const room = findRoom(event.roomId);
-      if (!room || !socket.joinedRooms.has(room.id)) return;
+      const room = requireRoomMember(socket, event.roomId);
+      if (!room) return;
+      if (!socket.joinedRooms.has(room.id)) {
+        sendError(socket, 'Нет доступа к чату');
+        return;
+      }
       const text = typeof event.text === 'string' ? event.text.trim() : '';
       if (!text || text.length > MAX_MESSAGE_LENGTH) {
-        if (text.length > MAX_MESSAGE_LENGTH) send(socket, { type: 'error', message: `Сообщение должно быть короче ${MAX_MESSAGE_LENGTH} символов.` });
+        if (text.length > MAX_MESSAGE_LENGTH) sendError(socket, 'Сообщение слишком длинное.');
         return;
       }
       const message = {
         id: crypto.randomUUID(),
         roomId: room.id,
         author: socket.username,
+        authorKey: socket.usernameKey,
         text,
         timestamp: new Date().toISOString()
       };
@@ -381,7 +516,8 @@ wss.on('connection', (socket) => {
       state.messages[room.id].push(message);
       await saveState();
       for (const client of clients) {
-        if (client.readyState === WebSocket.OPEN && client.joinedRooms.has(room.id)) {
+        if (client.authenticated && client.readyState === WebSocket.OPEN &&
+            room.members.includes(client.usernameKey) && client.joinedRooms.has(room.id)) {
           send(client, { type: 'new_message', message });
         }
       }
@@ -390,12 +526,18 @@ wss.on('connection', (socket) => {
     }
 
     if (event.type === 'typing') {
-      if (typeof event.roomId !== 'string' || !socket.joinedRooms.has(event.roomId)) return;
+      const room = requireRoomMember(socket, event.roomId);
+      if (!room) return;
+      if (!socket.joinedRooms.has(room.id)) {
+        sendError(socket, 'Нет доступа к чату');
+        return;
+      }
       for (const client of clients) {
-        if (client !== socket && client.readyState === WebSocket.OPEN && client.joinedRooms.has(event.roomId)) {
+        if (client !== socket && client.authenticated && client.readyState === WebSocket.OPEN &&
+            room.members.includes(client.usernameKey) && client.joinedRooms.has(room.id)) {
           send(client, {
             type: 'typing',
-            roomId: event.roomId,
+            roomId: room.id,
             username: socket.username,
             isTyping: Boolean(event.isTyping)
           });
@@ -404,8 +546,42 @@ wss.on('connection', (socket) => {
       return;
     }
 
+    if (event.type === 'invite_to_group') {
+      const room = requireRoomMember(socket, event.roomId);
+      if (!room) return;
+      if (room.kind !== 'group') {
+        sendError(socket, 'Приглашать можно только в группу.');
+        return;
+      }
+      const target = normalizeUsername(event.username);
+      if (!target) {
+        sendError(socket, 'Введите ник пользователя.');
+        return;
+      }
+      const invitee = findUser(target.usernameKey);
+      if (!invitee) {
+        sendError(socket, 'Пользователь не найден');
+        return;
+      }
+      if (!room.members.includes(invitee.usernameKey)) {
+        room.members.push(invitee.usernameKey);
+        await saveState();
+      }
+      send(socket, { type: 'invite_result', roomId: room.id, username: invitee.username, success: true });
+      broadcastPresence();
+      return;
+    }
+
     if (['call_offer', 'call_answer', 'call_ice', 'call_reject', 'call_end'].includes(event.type)) {
       relayCallSignal(socket, event);
+    }
+    } catch (error) {
+      console.error('WebSocket ' + event.type + ' handler failed:', error);
+      const message = error && typeof error.message === 'string' && error.message
+        ? error.message.slice(0, 240)
+        : 'Внутренняя ошибка сервера. Попробуйте ещё раз.';
+      sendAuthError(socket, message);
+      if (socket.readyState === WebSocket.OPEN) socket.close(1011, 'Message handler error');
     }
   });
 
@@ -427,5 +603,5 @@ const heartbeat = setInterval(() => {
 
 wss.on('close', () => clearInterval(heartbeat));
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Messenger is available at http://0.0.0.0:${PORT}`);
+  console.log('Messenger is available at http://0.0.0.0:' + PORT);
 });
