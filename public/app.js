@@ -5,6 +5,7 @@
   const SETTINGS_KEY = 'wave-messenger-settings';
   const UNREAD_KEY = 'wave-messenger-unread';
   const SESSION_TOKEN_KEY = 'wave-messenger-session-token';
+  const ACCOUNT_USERNAME_KEY = 'wave-messenger-username';
   const state = {
     settings: loadSettings(),
     sessionToken: loadSessionToken(),
@@ -116,15 +117,16 @@
   }
 
   function handleServerEvent(event) {
-    if (event.type === 'auth_success') {
+    if (event.type === 'auth_ok') {
       state.sessionToken = event.token;
       state.authenticated = true;
-      try { localStorage.setItem(SESSION_TOKEN_KEY, event.token); } catch {}
-      if (event.user && event.user.username) {
-        state.settings.username = event.user.username;
-        saveSettings();
-        applySettings();
-      }
+      state.settings.username = event.username || 'Гость';
+      try {
+        localStorage.setItem(SESSION_TOKEN_KEY, event.token);
+        localStorage.setItem(ACCOUNT_USERNAME_KEY, state.settings.username);
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
+      } catch {}
+      applySettings();
       authError.textContent = '';
       $('#authPassword').value = '';
       $('#authSubmit').disabled = false;
