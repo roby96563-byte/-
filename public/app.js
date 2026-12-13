@@ -4,8 +4,10 @@
   const DEFAULT_SETTINGS = { username: 'Гость', theme: 'pink', fontSize: 15 };
   const SETTINGS_KEY = 'wave-messenger-settings';
   const UNREAD_KEY = 'wave-messenger-unread';
+  const CLIENT_ID_KEY = 'wave-messenger-client-id';
   const state = {
     settings: loadSettings(),
+    clientId: loadClientId(),
     unread: loadUnread(),
     rooms: [],
     messages: new Map(),
@@ -19,7 +21,8 @@
     typingTimer: null,
     isTyping: false,
     animateMessageId: null,
-    createKind: 'group'
+    createKind: 'group',
+    call: null
   };
 
   const $ = (selector) => document.querySelector(selector);
@@ -33,6 +36,8 @@
   const menuPopover = $('#menuPopover');
   const createModal = $('#createModal');
   const settingsModal = $('#settingsModal');
+  const callPanel = $('#callPanel');
+  const remoteAudio = $('#remote-audio');
 
   function loadSettings() {
     try {
@@ -42,6 +47,17 @@
       loaded.fontSize = [13, 15, 17].includes(Number(loaded.fontSize)) ? Number(loaded.fontSize) : 15;
       return loaded;
     } catch { return { ...DEFAULT_SETTINGS }; }
+  }
+  function loadClientId() {
+    try {
+      const existing = localStorage.getItem(CLIENT_ID_KEY);
+      if (existing) return existing;
+      const id = window.crypto && typeof window.crypto.randomUUID === 'function'
+        ? window.crypto.randomUUID()
+        : 'client-' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+      localStorage.setItem(CLIENT_ID_KEY, id);
+      return id;
+    } catch { return 'client-' + Date.now().toString(36) + Math.random().toString(36).slice(2); }
   }
   function loadUnread() {
     try { return JSON.parse(localStorage.getItem(UNREAD_KEY) || '{}'); }
@@ -64,7 +80,7 @@
 
     ws.addEventListener('open', () => {
       state.reconnectDelay = 1000;
-      send({ type: 'auth', username: state.settings.username });
+      send({ type: 'auth', username: state.settings.username, clientId: state.clientId });
       if (state.activeRoomId) send({ type: 'join_room', roomId: state.activeRoomId });
       setConnectionStatus();
     });
@@ -73,7 +89,7 @@
       try { payload = JSON.parse(event.data); } catch { return; }
       handleServerEvent(payload);
     });
-    ws.addEventListener('close', scheduleReconnect);
+    ws.addEventListener('close', () => { finishCall(false); scheduleReconnect(); });
     ws.addEventListener('error', () => ws.close());
   }
 
@@ -122,11 +138,402 @@
       setConnectionStatus();
     } else if (event.type === 'room_created') {
       openRoom(event.roomId);
+    } else if (event.type === 'call_offer') {
+      handleIncomingOffer(event);
+    } else if (event.type === 'call_answer') {
+      handleCallAnswer(event);
+    } else if (event.type === 'call_ice') {
+      handleCallIce(event);
+    } else if (event.type === 'call_reject') {
+      handleCallReject(event);
+    } else if (event.type === 'call_end') {
+      if (state.call && state.call.roomId === event.roomId) finishCall(false);
     } else if (event.type === 'error') {
       if (!createModal.classList.contains('is-hidden')) $('#createError').textContent = event.message;
     }
   }
 
+  function getRtcConfiguration() {
+    const iceServers = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ];
+    const turnConfig = window.TURN_CONFIG;
+    if (Array.isArray(turnConfig)) iceServers.push(...turnConfig);
+    else if (turnConfig && Array.isArray(turnConfig.iceServers)) iceServers.push(...turnConfig.iceServers);
+    else if (turnConfig && turnConfig.urls) iceServers.push(turnConfig);
+    return { iceServers };
+  }
+
+  function makeCallControl(label, modifier, handler, title) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'call-control' + (modifier ? ' call-control--' + modifier : '');
+    button.textContent = label;
+    if (title) button.title = title;
+    button.addEventListener('click', handler);
+    return button;
+  }
+
+  function renderCallPanel() {
+    const call = state.call;
+    if (!call) {
+      callPanel.classList.add('is-hidden');
+      return;
+    }
+    callPanel.classList.remove('is-hidden');
+    callPanel.dataset.state = call.role;
+    $('#callName').textContent = call.peerName || 'Собеседник';
+    const status = $('#callStatus');
+    const actions = $('#callActions');
+    actions.replaceChildren();
+
+    if (call.role === 'outgoing') {
+      status.textContent = 'Вызов...';
+      actions.append(makeCallControl('Сбросить', 'danger', () => endCall(true)));
+    } else if (call.role === 'incoming') {
+      status.textContent = 'Входящий звонок';
+      actions.append(
+        makeCallControl('Принять', 'accept', acceptIncomingCall),
+        makeCallControl('Отклонить', '', rejectIncomingCall)
+      );
+    } else if (call.role === 'active') {
+      status.textContent = call.startedAt ? formatCallDuration(Date.now() - call.startedAt) : '00:00';
+      const micButton = makeCallControl('Микрофон', call.muted ? 'muted' : '', toggleMicrophone, call.muted ? 'Включить микрофон' : 'Выключить микрофон');
+      micButton.setAttribute('aria-pressed', String(call.muted));
+      actions.append(micButton, makeCallControl('Завершить', 'danger', () => endCall(true)));
+    } else {
+      status.textContent = call.error || 'Не удалось начать звонок.';
+      actions.append(makeCallControl('Закрыть', '', () => finishCall(false)));
+    }
+  }
+
+  function formatCallDuration(milliseconds) {
+    const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return String(minutes).padStart(2, '0') + ':' + String(seconds).padStart(2, '0');
+  }
+
+  function unlockRemoteAudio() {
+    remoteAudio.muted = false;
+    const playResult = remoteAudio.play();
+    if (playResult && typeof playResult.catch === 'function') playResult.catch(() => {});
+  }
+
+  function microphoneErrorText(error) {
+    if (error && error.name === 'NetworkError') return 'Нет соединения с сервером. Дождитесь переподключения и попробуйте снова.';
+    if (error && error.name === 'WebRTCUnsupportedError') return 'Этот браузер не поддерживает WebRTC-звонки.';
+    if (error && ['NotAllowedError', 'PermissionDeniedError', 'SecurityError'].includes(error.name)) {
+      return 'Нет доступа к микрофону. Разрешите его в браузере и попробуйте снова.';
+    }
+    if (error && ['NotFoundError', 'DevicesNotFoundError'].includes(error.name)) {
+      return 'Микрофон не найден. Подключите микрофон и попробуйте снова.';
+    }
+    if (error && ['NotReadableError', 'TrackStartError'].includes(error.name)) {
+      return 'Не удалось открыть микрофон. Проверьте, не занят ли он другим приложением.';
+    }
+    if (error && error.name === 'NotSupportedError') {
+      return 'Для звонков откройте сайт через HTTPS или localhost.';
+    }
+    return 'Не удалось получить доступ к микрофону. Проверьте разрешения браузера.';
+  }
+
+  async function getMicrophoneStream() {
+    if (typeof window.RTCPeerConnection !== 'function') {
+      const error = new Error('WebRTC is not supported');
+      error.name = 'WebRTCUnsupportedError';
+      throw error;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const error = new Error('Secure context required');
+      error.name = 'NotSupportedError';
+      throw error;
+    }
+    return navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true },
+      video: false
+    });
+  }
+
+  function serializeDescription(description) {
+    return { type: description.type, sdp: description.sdp };
+  }
+
+  function createPeerConnection(call) {
+    const pc = new RTCPeerConnection(getRtcConfiguration());
+    call.pc = pc;
+    call.remoteStream = new MediaStream();
+    for (const track of call.localStream.getAudioTracks()) pc.addTrack(track, call.localStream);
+
+    pc.ontrack = (event) => {
+      const incomingTracks = event.streams && event.streams[0]
+        ? event.streams[0].getAudioTracks()
+        : [event.track];
+      for (const track of incomingTracks) {
+        if (!call.remoteStream.getTracks().some((existing) => existing.id === track.id)) call.remoteStream.addTrack(track);
+      }
+      remoteAudio.srcObject = call.remoteStream;
+      const playResult = remoteAudio.play();
+      if (playResult && typeof playResult.catch === 'function') playResult.catch(() => {});
+    };
+    pc.onicecandidate = (event) => {
+      if (!event.candidate || state.call !== call) return;
+      const candidate = event.candidate.toJSON ? event.candidate.toJSON() : event.candidate;
+      if (!call.readyToSignal) call.localCandidates.push(candidate);
+      else send({ type: 'call_ice', roomId: call.roomId, candidate });
+    };
+    pc.onconnectionstatechange = () => {
+      if (state.call !== call) return;
+      if (pc.connectionState === 'connected') {
+        clearTimeout(call.disconnectTimer);
+        if (call.role === 'active') startCallTimer(call);
+      } else if (pc.connectionState === 'disconnected') {
+        clearTimeout(call.disconnectTimer);
+        call.disconnectTimer = setTimeout(() => {
+          if (state.call === call && call.pc && call.pc.connectionState === 'disconnected') finishCall(false);
+        }, 8000);
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        finishCall(false);
+      }
+    };
+    return pc;
+  }
+
+  async function flushRemoteCandidates(call) {
+    if (!call.pc || !call.pc.remoteDescription) return;
+    const candidates = call.pendingCandidates.splice(0);
+    for (const candidate of candidates) {
+      try { await call.pc.addIceCandidate(candidate); } catch { /* Ignore stale ICE candidates. */ }
+    }
+  }
+
+  function flushLocalCandidates(call) {
+    call.readyToSignal = true;
+    const candidates = call.localCandidates.splice(0);
+    for (const candidate of candidates) send({ type: 'call_ice', roomId: call.roomId, candidate });
+  }
+
+  function scheduleRingTimeout(call, incoming) {
+    call.ringTimer = setTimeout(() => {
+      if (state.call !== call) return;
+      send({ type: incoming ? 'call_reject' : 'call_end', roomId: call.roomId, reason: 'timeout' });
+      finishCall(false);
+    }, 45000);
+  }
+
+  function startCallTimer(call) {
+    if (call.startedAt || state.call !== call) return;
+    call.startedAt = Date.now();
+    renderCallPanel();
+    call.timer = setInterval(() => {
+      if (state.call === call) $('#callStatus').textContent = formatCallDuration(Date.now() - call.startedAt);
+    }, 1000);
+  }
+
+  function cleanupCallResources(call) {
+    if (!call || call.cleaned) return;
+    call.cleaned = true;
+    clearInterval(call.timer);
+    clearTimeout(call.disconnectTimer);
+    clearTimeout(call.ringTimer);
+    if (call.pc) {
+      call.pc.onicecandidate = null;
+      call.pc.ontrack = null;
+      call.pc.onconnectionstatechange = null;
+      try { call.pc.close(); } catch {}
+    }
+    if (call.localStream) call.localStream.getTracks().forEach((track) => track.stop());
+    if (call.remoteStream) call.remoteStream.getTracks().forEach((track) => track.stop());
+    if (remoteAudio.srcObject === call.remoteStream) remoteAudio.srcObject = null;
+    remoteAudio.pause();
+  }
+
+  function finishCall(sendEnd) {
+    const call = state.call;
+    if (call && sendEnd && call.role !== 'error') {
+      send({ type: 'call_end', roomId: call.roomId });
+    }
+    cleanupCallResources(call);
+    state.call = null;
+    callPanel.classList.add('is-hidden');
+    callPanel.removeAttribute('data-state');
+    $('#callActions').replaceChildren();
+  }
+
+  function showCallError(call, error) {
+    if (state.call !== call) return;
+    if (call.role === 'incoming' || call.offerSent) {
+      send({ type: 'call_reject', roomId: call.roomId, reason: 'microphone' });
+    }
+    cleanupCallResources(call);
+    state.call = {
+      role: 'error',
+      roomId: call.roomId,
+      peerName: call.peerName,
+      error: microphoneErrorText(error)
+    };
+    renderCallPanel();
+  }
+
+  function startCall() {
+    const room = state.rooms.find((item) => item.id === state.activeRoomId);
+    if (!room || room.kind !== 'dm' || state.call) return;
+    const call = {
+      role: 'outgoing',
+      roomId: room.id,
+      peerName: room.title,
+      pc: null,
+      localStream: null,
+      remoteStream: null,
+      pendingCandidates: [],
+      localCandidates: [],
+      readyToSignal: false,
+      timer: null,
+      ringTimer: null,
+      disconnectTimer: null,
+      startedAt: null,
+      muted: false,
+      offerSent: false
+    };
+    state.call = call;
+    renderCallPanel();
+    unlockRemoteAudio();
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      showCallError(call, { name: 'NetworkError' });
+      return;
+    }
+    getMicrophoneStream().then(async (stream) => {
+      if (state.call !== call) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      call.localStream = stream;
+      const pc = createPeerConnection(call);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (state.call !== call) return;
+      send({ type: 'call_offer', roomId: call.roomId, sdp: serializeDescription(pc.localDescription) });
+      call.offerSent = true;
+      scheduleRingTimeout(call, false);
+      flushLocalCandidates(call);
+    }).catch((error) => showCallError(call, error));
+  }
+
+  function handleIncomingOffer(event) {
+    const room = state.rooms.find((item) => item.id === event.roomId);
+    if (!room || room.kind !== 'dm' || !event.sdp) {
+      send({ type: 'call_reject', roomId: event.roomId, reason: 'unavailable' });
+      return;
+    }
+    if (state.call && state.call.role === 'error') finishCall(false);
+    if (state.call) {
+      send({ type: 'call_reject', roomId: event.roomId, reason: 'busy' });
+      return;
+    }
+    if (state.activeRoomId !== room.id) openRoom(room.id);
+    state.call = {
+      role: 'incoming',
+      roomId: room.id,
+      peerName: event.username || room.title,
+      offer: event.sdp,
+      pc: null,
+      localStream: null,
+      remoteStream: null,
+      pendingCandidates: [],
+      localCandidates: [],
+      readyToSignal: false,
+      timer: null,
+      ringTimer: null,
+      disconnectTimer: null,
+      startedAt: null,
+      muted: false,
+      offerSent: false
+    };
+    renderCallPanel();
+    scheduleRingTimeout(state.call, true);
+  }
+
+  async function acceptIncomingCall() {
+    const call = state.call;
+    if (!call || call.role !== 'incoming') return;
+    unlockRemoteAudio();
+    try {
+      call.localStream = await getMicrophoneStream();
+      if (state.call !== call) {
+        call.localStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      const pc = createPeerConnection(call);
+      await pc.setRemoteDescription(call.offer);
+      await flushRemoteCandidates(call);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      if (state.call !== call) return;
+      call.role = 'active';
+      clearTimeout(call.ringTimer);
+      send({ type: 'call_answer', roomId: call.roomId, sdp: serializeDescription(pc.localDescription) });
+      flushLocalCandidates(call);
+      renderCallPanel();
+      if (pc.connectionState === 'connected') startCallTimer(call);
+    } catch (error) {
+      showCallError(call, error);
+    }
+  }
+
+  function rejectIncomingCall() {
+    const call = state.call;
+    if (!call || call.role !== 'incoming') return;
+    send({ type: 'call_reject', roomId: call.roomId, reason: 'rejected' });
+    finishCall(false);
+  }
+
+  function endCall(sendEnd) {
+    finishCall(sendEnd);
+  }
+
+  function toggleMicrophone() {
+    const call = state.call;
+    if (!call || call.role !== 'active' || !call.localStream) return;
+    call.muted = !call.muted;
+    call.localStream.getAudioTracks().forEach((track) => { track.enabled = !call.muted; });
+    renderCallPanel();
+  }
+
+  async function handleCallAnswer(event) {
+    const call = state.call;
+    if (!call || call.roomId !== event.roomId || call.role !== 'outgoing' || !call.pc || !event.sdp) return;
+    try {
+      await call.pc.setRemoteDescription(event.sdp);
+      await flushRemoteCandidates(call);
+      call.role = 'active';
+      clearTimeout(call.ringTimer);
+      renderCallPanel();
+      if (call.pc.connectionState === 'connected') startCallTimer(call);
+    } catch (error) {
+      showCallError(call, error);
+    }
+  }
+
+  async function handleCallIce(event) {
+    const call = state.call;
+    if (!call || call.roomId !== event.roomId || !event.candidate) return;
+    if (!call.pc || !call.pc.remoteDescription) {
+      call.pendingCandidates.push(event.candidate);
+      return;
+    }
+    try { await call.pc.addIceCandidate(event.candidate); } catch { /* Ignore stale ICE candidates. */ }
+  }
+
+  function handleCallReject(event) {
+    const call = state.call;
+    if (!call || call.roomId !== event.roomId) return;
+    if (event.reason === 'offline' && state.activeRoomId === event.roomId) {
+      $('#chatStatus').textContent = 'Собеседник не в сети';
+      $('#chatStatus').classList.remove('is-online');
+    }
+    finishCall(false);
+  }
   function makeChatIcon() {
     const span = document.createElement('span');
     span.className = 'room-mark';
@@ -217,6 +624,7 @@
   function openRoom(roomId) {
     const room = state.rooms.find((item) => item.id === roomId);
     if (!room) return;
+    if (state.call && state.call.roomId !== room.id) finishCall(true);
     state.activeRoomId = room.id;
     state.activeKind = room.kind;
     state.unread[room.id] = 0;
@@ -227,6 +635,7 @@
     chatView.classList.remove('is-hidden');
     appShell.classList.add('chat-open');
     $('#chatTitle').textContent = room.title;
+    $('#callButton').classList.toggle('is-hidden', room.kind !== 'dm');
     renderRooms();
     setKindTabs();
     setConnectionStatus();
@@ -357,7 +766,7 @@
     state.settings.username = username;
     saveSettings();
     applySettings();
-    send({ type: 'auth', username });
+    send({ type: 'auth', username, clientId: state.clientId });
     if (state.activeRoomId) renderMessages();
   });
   document.querySelectorAll('[data-theme-choice]').forEach((button) => {
@@ -380,7 +789,7 @@
     state.settings = { ...DEFAULT_SETTINGS };
     saveSettings(); applySettings(); updateSettingChips();
     $('#usernameInput').value = state.settings.username;
-    send({ type: 'auth', username: state.settings.username });
+    send({ type: 'auth', username: state.settings.username, clientId: state.clientId });
   });
 
   $('#composer').addEventListener('submit', (event) => {
@@ -420,12 +829,14 @@
   }
 
   $('#backButton').addEventListener('click', () => {
+    if (state.call) finishCall(true);
     appShell.classList.remove('chat-open');
     chatView.classList.add('is-hidden');
     emptyView.classList.remove('is-hidden');
   });
   $('#emptyMenuButton').addEventListener('click', toggleMenu);
   $('#chatMenuButton').addEventListener('click', toggleMenu);
+  $('#callButton').addEventListener('click', startCall);
   function toggleMenu(event) {
     const rect = event.currentTarget.getBoundingClientRect();
     menuPopover.style.top = Math.max(8, rect.bottom + 5) + 'px';
@@ -449,10 +860,28 @@
     }
   });
 
+  window.addEventListener('beforeunload', () => {
+    if (state.call && state.call.role !== 'error') send({ type: 'call_end', roomId: state.call.roomId });
+    finishCall(false);
+  });
+
   applySettings();
   updateSettingChips();
   renderRooms();
   connect();
 })();
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 

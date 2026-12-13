@@ -171,6 +171,28 @@ body[data-theme="beige"] .composer { background: rgba(255,255,255,.62); }
 body[data-theme="beige"] .menu-popover { background: rgba(247,240,230,.98); }
 body[data-theme="beige"] .modal input { background: rgba(255,255,255,.56); }
 
+.call-button svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.chat-header .call-button { position: absolute; top: 21px; right: 61px; }
+.call-button:hover { color: var(--pink); }
+.call-panel { display: flex; width: min(calc(100% - 52px), 860px); min-height: 58px; align-items: center; margin: 12px auto 0; padding: 9px 12px; border: 1px solid var(--glass-border); border-radius: 14px; background: var(--glass); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 8px 26px rgba(0,0,0,.12); gap: 10px; }
+.call-indicator { width: 9px; height: 9px; flex: 0 0 9px; border-radius: 50%; background: var(--pink); box-shadow: 0 0 13px color-mix(in srgb, var(--pink) 58%, transparent); }
+.call-panel[data-state="active"] .call-indicator { background: var(--status-online); box-shadow: 0 0 12px color-mix(in srgb, var(--status-online) 55%, transparent); }
+.call-panel[data-state="incoming"] .call-indicator { animation: call-pulse 1.25s ease-in-out infinite; }
+.call-panel[data-state="error"] { border-color: rgba(235,78,98,.38); }
+.call-details { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
+.call-details strong { overflow: hidden; color: var(--text-primary); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.call-details span { color: var(--text-secondary); font-size: 11px; line-height: 1.35; }
+.call-panel[data-state="error"] .call-details span { color: #FF9AA8; }
+.call-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 7px; }
+.call-control { min-height: 32px; padding: 0 12px; border: 1px solid var(--glass-border); border-radius: 999px; background: rgba(255,255,255,.055); color: var(--text-primary); cursor: pointer; font-size: 11px; font-weight: 550; white-space: nowrap; transition: background .16s ease, border-color .16s ease, box-shadow .16s ease; }
+.call-control:hover { background: rgba(255,255,255,.12); }
+.call-control--accept { border-color: transparent; background: var(--pink); color: #fff; }
+.call-control--accept:hover { background: var(--pink-hover); }
+.call-control--muted { border-color: rgba(255,113,125,.55); background: rgba(235,71,87,.2); color: #FFC2C7; box-shadow: 0 0 12px rgba(235,71,87,.12); }
+.call-control--danger { border-color: transparent; background: #DF3C52; color: #fff; }
+.call-control--danger:hover { background: #C92C43; }
+.remote-audio { display: none; }
+@keyframes call-pulse { 50% { opacity: .45; box-shadow: 0 0 3px var(--pink); } }
 @keyframes app-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes wave-settle { from { transform: scale(1.035); } to { transform: scale(1); } }
 @keyframes card-enter { from { opacity: 0; transform: translateY(9px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
@@ -198,8 +220,13 @@ body[data-theme="beige"] .modal input { background: rgba(255,255,255,.56); }
   .composer { width: calc(100% - 24px); margin-bottom: max(12px, env(safe-area-inset-bottom)); }
   .top-menu { right: 10px; top: 14px; }
   .chat-header .top-menu { position: static; }
+  .chat-header .call-button { position: static; }
+  .call-panel { width: calc(100% - 24px); align-items: flex-start; margin-top: 9px; padding: 9px; gap: 8px; }
+  .call-actions { gap: 5px; }
+  .call-control { min-height: 31px; padding: 0 9px; font-size: 10px; }
   .menu-popover { top: 58px; right: 12px; }
 }
+
 
 
 

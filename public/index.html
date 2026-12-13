@@ -54,8 +54,14 @@
         <header class="chat-header">
           <button class="icon-button back-button" id="backButton" type="button" aria-label="Назад к чатам">‹</button>
           <div class="chat-heading"><h1 id="chatTitle"></h1><p id="chatStatus"></p></div>
+          <button class="icon-button call-button is-hidden" id="callButton" type="button" title="Позвонить" aria-label="Позвонить"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.2 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.8a2 2 0 0 1-.45 2.11L8.1 9.9a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.9.34 1.84.58 2.8.7A2 2 0 0 1 22 16.92Z"/></svg></button>
           <button class="icon-button top-menu" id="chatMenuButton" type="button" aria-label="Меню">≡</button>
         </header>
+        <div class="call-panel is-hidden" id="callPanel" role="status" aria-live="polite">
+          <span class="call-indicator" id="callIndicator" aria-hidden="true"></span>
+          <div class="call-details"><strong id="callName"></strong><span id="callStatus"></span></div>
+          <div class="call-actions" id="callActions"></div>
+        </div>
         <div class="messages-scroll" id="messagesScroll" aria-live="polite"><div class="messages-inner" id="messagesInner"></div></div>
         <form class="composer" id="composer">
           <textarea id="messageInput" rows="1" maxlength="4000" placeholder="Напишите сообщение..." aria-label="Напишите сообщение..."></textarea>
@@ -91,8 +97,11 @@
       <button class="reset-button" id="resetSettings" type="button">Сбросить по умолчанию</button>
     </section>
   </div>
+  <audio class="remote-audio" id="remote-audio" autoplay playsinline aria-hidden="true"></audio>
 </body>
 </html>
+
+
 
 
 

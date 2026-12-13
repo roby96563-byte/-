@@ -160,6 +160,107 @@ function cleanName(value, fallback = 'Гость') {
   return result || fallback;
 }
 
+function roomParticipants(room) {
+  if (room.kind !== 'dm') return [];
+  if (!Array.isArray(room.participants)) {
+    room.participants = [
+      { clientId: null, username: cleanName(room.createdBy) },
+      { clientId: null, username: cleanName(room.title) }
+    ];
+  }
+  room.participants = room.participants
+    .map((participant) => typeof participant === 'string'
+      ? { clientId: null, username: cleanName(participant) }
+      : { clientId: typeof participant.clientId === 'string' ? participant.clientId : null, username: cleanName(participant.username) })
+    .filter((participant) => participant.username);
+  return room.participants;
+}
+
+function isParticipant(participant, socket) {
+  return participant.clientId
+    ? participant.clientId === socket.clientId
+    : participant.username === socket.username;
+}
+
+function participantSockets(room, excludedSocket, activeOnly = false) {
+  const participants = roomParticipants(room);
+  const ownIndex = participants.findIndex((participant) => isParticipant(participant, excludedSocket));
+  if (ownIndex < 0) return null;
+  const others = participants.filter((_, index) => index !== ownIndex);
+  return [...clients].filter((client) => {
+    if (client === excludedSocket || client.readyState !== WebSocket.OPEN || !client.joinedRooms.has(room.id)) return false;
+    if (activeOnly && !client.activeCalls.has(room.id)) return false;
+    return others.some((participant) => isParticipant(participant, client));
+  });
+}
+
+function relayCallSignal(socket, event) {
+  const room = findRoom(event.roomId);
+  if (!room || room.kind !== 'dm' || !socket.joinedRooms.has(event.roomId)) {
+    send(socket, { type: 'call_reject', roomId: event.roomId, reason: 'unavailable' });
+    return;
+  }
+  const participants = roomParticipants(room);
+  if (participants.length !== 2) {
+    send(socket, { type: 'call_reject', roomId: room.id, reason: 'forbidden' });
+    return;
+  }
+  if (!participants.some((participant) => isParticipant(participant, socket))) {
+    send(socket, { type: 'call_reject', roomId: room.id, reason: 'forbidden' });
+    return;
+  }
+
+  const isOffer = event.type === 'call_offer';
+  if ((isOffer || event.type === 'call_answer') && (!event.sdp || typeof event.sdp.sdp !== 'string')) {
+    send(socket, { type: 'call_reject', roomId: room.id, reason: 'invalid-sdp' });
+    return;
+  }
+  const peers = participantSockets(room, socket, !isOffer);
+  if (!peers || (isOffer && peers.length === 0)) {
+    send(socket, { type: 'call_reject', roomId: room.id, reason: 'offline' });
+    return;
+  }
+  if (!peers.length) {
+    send(socket, { type: 'call_reject', roomId: room.id, reason: 'offline' });
+    return;
+  }
+
+  if (isOffer) {
+    socket.activeCalls.add(room.id);
+    // A DM is one-to-one. Route an offer to one active device for the other participant.
+    const peer = peers[0];
+    peer.activeCalls.add(room.id);
+    const forwarded = { type: event.type, roomId: room.id, sdp: event.sdp, username: socket.username };
+    send(peer, forwarded);
+    return;
+  }
+
+  const forwarded = { type: event.type, roomId: room.id, username: socket.username };
+  if (event.type === 'call_answer') forwarded.sdp = event.sdp;
+  if (event.type === 'call_ice') forwarded.candidate = event.candidate;
+  if (event.type === 'call_reject') forwarded.reason = typeof event.reason === 'string' ? event.reason.slice(0, 80) : 'rejected';
+  for (const peer of peers) send(peer, forwarded);
+
+  if (event.type === 'call_end' || event.type === 'call_reject') {
+    socket.activeCalls.delete(room.id);
+    for (const peer of peers) peer.activeCalls.delete(room.id);
+  }
+}
+
+function detachClient(socket) {
+  for (const roomId of socket.activeCalls || []) {
+    for (const peer of clients) {
+      if (peer !== socket && peer.readyState === WebSocket.OPEN && peer.activeCalls.has(roomId)) {
+        send(peer, { type: 'call_end', roomId, username: socket.username });
+        peer.activeCalls.delete(roomId);
+      }
+    }
+  }
+  if (socket.activeCalls) socket.activeCalls.clear();
+  clients.delete(socket);
+  broadcastPresence();
+}
+
 function parseMessage(raw) {
   try {
     return JSON.parse(raw.toString());
@@ -171,7 +272,9 @@ function parseMessage(raw) {
 wss.on('connection', (socket) => {
   socket.isAlive = true;
   socket.username = 'Гость';
+  socket.clientId = null;
   socket.joinedRooms = new Set();
+  socket.activeCalls = new Set();
   clients.add(socket);
   broadcastPresence();
 
@@ -181,7 +284,26 @@ wss.on('connection', (socket) => {
     if (!event || typeof event.type !== 'string') return;
 
     if (event.type === 'auth') {
+      const previousUsername = socket.username;
       socket.username = cleanName(event.username);
+      if (typeof event.clientId === 'string' && event.clientId.length <= 80) socket.clientId = event.clientId;
+      let participantsChanged = false;
+      if (socket.clientId) {
+        for (const room of state.rooms) {
+          if (room.kind !== 'dm') continue;
+          for (const participant of roomParticipants(room)) {
+            if (participant.clientId === socket.clientId && participant.username !== socket.username) {
+              participant.username = socket.username;
+              participantsChanged = true;
+            } else if (participant === roomParticipants(room)[0] && !participant.clientId && participant.username === previousUsername && room.createdBy === previousUsername) {
+              participant.clientId = socket.clientId;
+              participant.username = socket.username;
+              participantsChanged = true;
+            }
+          }
+        }
+      }
+      if (participantsChanged) await saveState();
       send(socket, { type: 'auth_ok', username: socket.username });
       broadcastPresence();
       return;
@@ -201,6 +323,12 @@ wss.on('connection', (socket) => {
         createdAt: new Date().toISOString(),
         createdBy: socket.username
       };
+      if (event.kind === 'dm') {
+        room.participants = [
+          { clientId: socket.clientId, username: socket.username },
+          { clientId: null, username: title }
+        ];
+      }
       state.rooms.push(room);
       state.messages[room.id] = [];
       await saveState();
@@ -215,7 +343,16 @@ wss.on('connection', (socket) => {
         send(socket, { type: 'error', message: 'Эта комната больше не существует.' });
         return;
       }
+      let participantChanged = false;
+      if (room.kind === 'dm' && socket.clientId) {
+        const peer = roomParticipants(room).find((participant) => !participant.clientId && participant.username === socket.username);
+        if (peer) {
+          peer.clientId = socket.clientId;
+          participantChanged = true;
+        }
+      }
       socket.joinedRooms.add(room.id);
+      if (participantChanged) await saveState();
       send(socket, {
         type: 'history',
         roomId: room.id,
@@ -264,17 +401,16 @@ wss.on('connection', (socket) => {
           });
         }
       }
+      return;
+    }
+
+    if (['call_offer', 'call_answer', 'call_ice', 'call_reject', 'call_end'].includes(event.type)) {
+      relayCallSignal(socket, event);
     }
   });
 
-  socket.on('close', () => {
-    clients.delete(socket);
-    broadcastPresence();
-  });
-  socket.on('error', () => {
-    clients.delete(socket);
-    broadcastPresence();
-  });
+  socket.on('close', () => detachClient(socket));
+  socket.on('error', () => detachClient(socket));
 });
 
 const heartbeat = setInterval(() => {
