@@ -79,7 +79,7 @@
   function connect() {
     if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
     const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(wsProto + '//' + location.host);
+    const ws = new WebSocket(`${wsProto}//${location.host}`);
     state.ws = ws;
 
     ws.addEventListener('open', () => {
