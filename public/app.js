@@ -44,12 +44,17 @@
   const authOverlay = $('#authOverlay');
   const authError = $('#authError');
   const inviteModal = $('#inviteModal');
+  let audioContext = null;
+  let ringtoneMode = null;
+  let ringtoneCycleTimer = null;
+  const ringtoneTimers = new Set();
+  const ringtoneOscillators = new Set();
 
   function loadSettings() {
     try {
       const loaded = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') };
       loaded.username = typeof loaded.username === 'string' && loaded.username.trim() ? loaded.username.trim().slice(0, 40) : 'Гость';
-      loaded.theme = ['pink', 'green', 'beige', 'patriot'].includes(loaded.theme) ? loaded.theme : 'pink';
+      loaded.theme = ['pink', 'green', 'beige', 'patriot', 'theme3'].includes(loaded.theme) ? loaded.theme : 'pink';
       loaded.fontSize = [13, 15, 17].includes(Number(loaded.fontSize)) ? Number(loaded.fontSize) : 15;
       return loaded;
     } catch { return { ...DEFAULT_SETTINGS }; }
@@ -74,6 +79,51 @@
   function setAuthLocked(locked) {
     appShell.classList.toggle('auth-locked', locked);
     authOverlay.classList.toggle('is-hidden', !locked);
+  }
+
+  function resetLoggedOutState() {
+    stopRingtone();
+    finishCall(false);
+    const savedTheme = state.settings.theme;
+    const savedFontSize = state.settings.fontSize;
+    state.sessionToken = '';
+    state.authenticated = false;
+    state.settings.username = DEFAULT_SETTINGS.username;
+    state.rooms = [];
+    state.messages.clear();
+    state.activeKind = 'group';
+    state.activeRoomId = null;
+    state.onlineCount = 0;
+    state.unread = {};
+    state.typingUsers.clear();
+    state.isTyping = false;
+    clearTimeout(state.typingTimer);
+    appShell.classList.remove('chat-open');
+    chatView.classList.add('is-hidden');
+    emptyView.classList.remove('is-hidden');
+    messagesInner.replaceChildren();
+    messageInput.value = '';
+    $('#chatTitle').textContent = '';
+    $('#chatStatus').textContent = '';
+    menuPopover.classList.add('is-hidden');
+    hideModal(settingsModal);
+    hideModal(createModal);
+    hideModal(inviteModal);
+    $('#authUsername').value = '';
+    $('#authPassword').value = '';
+    $('#authSubmit').disabled = false;
+    setAuthMode('login');
+    authError.textContent = '';
+    try {
+      localStorage.removeItem(SESSION_TOKEN_KEY);
+      localStorage.removeItem(ACCOUNT_USERNAME_KEY);
+      localStorage.removeItem(UNREAD_KEY);
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ theme: savedTheme, fontSize: savedFontSize }));
+    } catch {}
+    applySettings();
+    renderRooms();
+    setAuthLocked(true);
+    setTimeout(() => $('#authUsername').focus(), 0);
   }
 
   function connect() {
@@ -137,6 +187,10 @@
       }
       return;
     }
+    if (event.type === 'logged_out') {
+      resetLoggedOutState();
+      return;
+    }
     if (event.type === 'auth_error') {
       state.authenticated = false;
       state.sessionToken = '';
@@ -196,12 +250,15 @@
     } else if (event.type === 'call_offer') {
       handleIncomingOffer(event);
     } else if (event.type === 'call_answer') {
+      stopRingtone();
       handleCallAnswer(event);
     } else if (event.type === 'call_ice') {
       handleCallIce(event);
     } else if (event.type === 'call_reject') {
+      stopRingtone();
       handleCallReject(event);
     } else if (event.type === 'call_end') {
+      stopRingtone();
       if (state.call && state.call.roomId === event.roomId) finishCall(false);
     } else if (event.type === 'error') {
       const message = event.message || event.error || 'Не удалось выполнить действие.';
@@ -222,6 +279,106 @@
     else if (turnConfig && Array.isArray(turnConfig.iceServers)) iceServers.push(...turnConfig.iceServers);
     else if (turnConfig && turnConfig.urls) iceServers.push(turnConfig);
     return { iceServers };
+  }
+
+  function getAudioContext() {
+    if (audioContext && audioContext.state !== 'closed') return audioContext;
+    audioContext = null;
+    const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextConstructor) return null;
+    try { audioContext = new AudioContextConstructor(); }
+    catch { return null; }
+    return audioContext;
+  }
+
+  function unlockAudioContext() {
+    const context = getAudioContext();
+    if (!context) return;
+    const resume = context.state === 'suspended' ? context.resume() : Promise.resolve();
+    Promise.resolve(resume).then(() => {
+      if (ringtoneMode) scheduleRingtoneCycle();
+    }).catch(() => {});
+  }
+
+  function playRingtoneTone(frequencies, duration, volume) {
+    const context = audioContext;
+    if (!context || context.state !== 'running') return;
+    const now = context.currentTime;
+    const fade = 0.03;
+    const gainPerTone = volume / frequencies.length;
+    for (const frequency of frequencies) {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const entry = { oscillator, gain };
+      oscillator.type = 'sine';
+      oscillator.frequency.setValueAtTime(frequency, now);
+      gain.gain.setValueAtTime(0, now);
+      gain.gain.linearRampToValueAtTime(gainPerTone, now + fade);
+      gain.gain.setValueAtTime(gainPerTone, now + duration - fade);
+      gain.gain.linearRampToValueAtTime(0, now + duration);
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      ringtoneOscillators.add(entry);
+      oscillator.onended = () => {
+        ringtoneOscillators.delete(entry);
+        try { oscillator.disconnect(); gain.disconnect(); } catch {}
+      };
+      oscillator.start(now);
+      oscillator.stop(now + duration + 0.005);
+    }
+  }
+
+  function scheduleRingtoneCycle() {
+    if (!ringtoneMode || ringtoneCycleTimer || !audioContext || audioContext.state !== 'running') return;
+    const mode = ringtoneMode;
+    if (mode === 'outgoing') {
+      playRingtoneTone([425], 1, 0.08);
+      ringtoneCycleTimer = setTimeout(() => {
+        ringtoneCycleTimer = null;
+        scheduleRingtoneCycle();
+      }, 4000);
+      return;
+    }
+
+    playRingtoneTone([523.25, 659.25], 0.25, 0.10);
+    const secondPulseTimer = setTimeout(() => {
+      ringtoneTimers.delete(secondPulseTimer);
+      if (ringtoneMode === 'incoming') playRingtoneTone([523.25, 659.25], 0.25, 0.10);
+    }, 370);
+    ringtoneTimers.add(secondPulseTimer);
+    ringtoneCycleTimer = setTimeout(() => {
+      ringtoneCycleTimer = null;
+      scheduleRingtoneCycle();
+    }, 2420);
+  }
+
+  function startRingtone(mode) {
+    stopRingtone();
+    ringtoneMode = mode;
+    const context = getAudioContext();
+    if (!context) return;
+    const resume = context.state === 'suspended' ? context.resume() : Promise.resolve();
+    Promise.resolve(resume).then(() => {
+      if (ringtoneMode === mode) scheduleRingtoneCycle();
+    }).catch(() => {});
+  }
+
+  function disableRingtoneAudioNodes() {
+    stopRingtone();
+  }
+
+  function stopRingtone() {
+    ringtoneMode = null;
+    if (ringtoneCycleTimer) clearTimeout(ringtoneCycleTimer);
+    ringtoneCycleTimer = null;
+    for (const timer of ringtoneTimers) clearTimeout(timer);
+    ringtoneTimers.clear();
+    for (const entry of ringtoneOscillators) {
+      entry.oscillator.onended = null;
+      try { entry.oscillator.stop(); } catch {}
+      try { entry.oscillator.disconnect(); entry.gain.disconnect(); } catch {}
+    }
+    ringtoneOscillators.clear();
   }
 
   function makeCallControl(label, modifier, handler, title) {
@@ -310,7 +467,12 @@
       throw error;
     }
     return navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      audio: {
+        echoCancellation: { ideal: true },
+        noiseSuppression: { ideal: true },
+        autoGainControl: { ideal: true },
+        channelCount: { ideal: 1 }
+      },
       video: false
     });
   }
@@ -415,6 +577,7 @@
   }
 
   function finishCall(sendEnd) {
+    disableRingtoneAudioNodes();
     const call = state.call;
     if (call && sendEnd && call.role !== 'error') {
       send({ type: 'call_end', roomId: call.roomId });
@@ -428,6 +591,7 @@
 
   function showCallError(call, error) {
     if (state.call !== call) return;
+    disableRingtoneAudioNodes();
     if (call.role === 'incoming' || call.offerSent) {
       send({ type: 'call_reject', roomId: call.roomId, reason: 'microphone' });
     }
@@ -472,11 +636,13 @@
       showCallError(call, { name: 'NetworkError' });
       return;
     }
+    startRingtone('outgoing');
     getMicrophoneStream().then(async (stream) => {
       if (state.call !== call) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
+      disableRingtoneAudioNodes();
       call.localStream = stream;
       const pc = createPeerConnection(call);
       const offer = await pc.createOffer();
@@ -520,12 +686,14 @@
       offerSent: false
     };
     renderCallPanel();
+    startRingtone('incoming');
     scheduleRingTimeout(state.call, true);
   }
 
   async function acceptIncomingCall() {
     const call = state.call;
     if (!call || call.role !== 'incoming') return;
+    disableRingtoneAudioNodes();
     unlockRemoteAudio();
     try {
       call.localStream = await getMicrophoneStream();
@@ -553,6 +721,7 @@
   function rejectIncomingCall() {
     const call = state.call;
     if (!call || call.role !== 'incoming') return;
+    stopRingtone();
     send({ type: 'call_reject', roomId: call.roomId, reason: 'rejected' });
     finishCall(false);
   }
@@ -571,6 +740,7 @@
 
   async function handleCallAnswer(event) {
     const call = state.call;
+    stopRingtone();
     if (!call || call.roomId !== event.roomId || call.role !== 'outgoing' || !call.pc || !event.sdp) return;
     try {
       await call.pc.setRemoteDescription(event.sdp);
@@ -595,6 +765,7 @@
   }
 
   function handleCallReject(event) {
+    stopRingtone();
     const call = state.call;
     if (!call || call.roomId !== event.roomId) return;
     if (event.reason === 'offline' && state.activeRoomId === event.roomId) {
@@ -827,6 +998,13 @@
     else send({ type: 'create_room', kind: 'group', title });
   });
 
+  $('#logout-btn').addEventListener('click', () => {
+    stopRingtone();
+    finishCall(false);
+    const token = state.sessionToken;
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) send({ type: 'logout', token });
+    resetLoggedOutState();
+  });
   $('#settingsButton').addEventListener('click', () => {
     $('#usernameInput').value = state.settings.username;
     updateSettingChips();
@@ -963,6 +1141,9 @@
     if (state.call && state.call.role !== 'error') send({ type: 'call_end', roomId: state.call.roomId });
     finishCall(false);
   });
+
+  document.addEventListener('pointerdown', unlockAudioContext, { once: true, capture: true });
+  document.addEventListener('keydown', unlockAudioContext, { once: true, capture: true });
 
   applySettings();
   updateSettingChips();

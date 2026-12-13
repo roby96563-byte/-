@@ -125,6 +125,8 @@ button { color: inherit; }
 .choice-chip.is-selected { border-color: var(--pink); background: rgba(255,20,138,.16); color: var(--text-primary); }
 .reset-button { margin-top: 24px; padding: 0; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 .reset-button:hover { color: var(--text-primary); }
+.logout-button { display: block; width: 100%; min-height: 36px; margin-top: 13px; padding: 0 12px; border: 1px solid rgba(218,74,91,.38); border-radius: 9px; background: transparent; color: var(--text-secondary); cursor: pointer; font-size: 12px; transition: background .16s ease, border-color .16s ease, color .16s ease, box-shadow .16s ease; }
+.logout-button:hover { border-color: rgba(218,74,91,.72); background: rgba(218,74,91,.1); color: #D9485E; box-shadow: 0 0 14px rgba(218,74,91,.12); }
 
 body[data-theme="green"] {
   --bg-base: #07110D; --bg-sidebar: #0C2118; --pink: #F2BE42; --pink-hover: #D9A92F;
@@ -189,6 +191,34 @@ body[data-theme="beige"] .modal input { background: rgba(255,255,255,.56); }
 .invite-button:hover { border-color: var(--pink); color: var(--pink); }
 .chat-header .invite-button { position: absolute; top: 22px; right: 103px; }
 body[data-theme="beige"] .auth-card input { background: rgba(255,255,255,.56); }
+
+body[data-theme="theme3"] {
+  --bg-base: #F1F7FF; --bg-sidebar: #E3EFFD; --pink: #2475DF; --pink-hover: #155FC3;
+  --purple: #6C9BD3; --glass: rgba(255,255,255,.72); --glass-border: rgba(83,121,164,.24);
+  --text-primary: #294766; --text-secondary: #7189A7; --status-online: #39A66B;
+  --wave-upper-start: #E0EEFD; --wave-upper-mid: #D0E4FB; --wave-upper-end: #EFF6FF;
+  --wave-light-start: #F9FCFF; --wave-light-mid: #E5F0FE; --wave-light-end: #D8E9FC;
+  --wave-lower-start: #FDFEFF; --wave-lower-mid: #E8F2FE; --wave-lower-end: #D7E8FC;
+  --wave-shadow-start: #D7E9FC; --wave-shadow-mid: #E8F2FD; --wave-shadow-end: #F5F9FF;
+  --wave-glow-start: #DAEBFF; --wave-glow-mid: #EAF4FF;
+  color-scheme: light;
+}
+body[data-theme="theme3"] .sidebar { background: rgba(227,239,253,.94); }
+body[data-theme="theme3"] .main-panel { background: radial-gradient(ellipse at 82% 62%, rgba(201,224,251,.32), transparent 42%), rgba(241,247,255,.24); }
+body[data-theme="theme3"] .wave-art { opacity: .76; }
+body[data-theme="theme3"] .room-row:hover { background: rgba(255,255,255,.48); }
+body[data-theme="theme3"] .room-row.is-active { background: rgba(36,117,223,.09); border-color: rgba(71,122,183,.15); }
+body[data-theme="theme3"] .top-menu { color: #587494; }
+body[data-theme="theme3"] .empty-list h2 { color: #405E7F; }
+body[data-theme="theme3"] .empty-chat-icon { stroke: #5282B7; filter: drop-shadow(0 5px 13px rgba(49,113,190,.18)); }
+body[data-theme="theme3"] .empty-card { background: radial-gradient(ellipse at 50% 0%, rgba(120,174,235,.16), transparent 60%), var(--glass); }
+body[data-theme="theme3"] .message-bubble { background: rgba(255,255,255,.92); color: var(--text-primary); }
+body[data-theme="theme3"] .message-author { color: #557BA5; }
+body[data-theme="theme3"] .message-time { color: #7186A0; }
+body[data-theme="theme3"] .composer { background: rgba(255,255,255,.84); }
+body[data-theme="theme3"] .menu-popover { background: rgba(247,251,255,.98); }
+body[data-theme="theme3"] .modal input,
+body[data-theme="theme3"] .auth-card input { background: rgba(255,255,255,.82); }
 .call-button svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .chat-header .call-button { position: absolute; top: 21px; right: 61px; }
 .call-button:hover { color: var(--pink); }
